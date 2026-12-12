@@ -1,0 +1,50 @@
+"""Run sample scoring and whole-agent evaluations."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+CODE_DIR = Path(__file__).resolve().parents[1]
+if str(CODE_DIR) not in sys.path:
+    sys.path.insert(0, str(CODE_DIR))
+
+from fairshare.evaluator import evaluate_run
+from fairshare.provider import OpenAICompatibleProvider
+from fairshare.scorer import score_samples, write_mismatch_report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--output", type=Path, help="CSV to evaluate; defaults to repo-root/output.csv")
+    parser.add_argument("--score-samples", action="store_true", help="Compare against all 37 worked plans.")
+    parser.add_argument("--llm-judge", action="store_true", help="Use one additional model call per scored request.")
+    parser.add_argument("--judge-case-cost-cap-usd", type=float, help="Per-request judge cost cap; requires configured pricing.")
+    parser.add_argument("--trace-dir", type=Path, help="Trace directory for the run being evaluated.")
+    parser.add_argument("--confirm-full-run", action="store_true", help="Confirm the full scored run and judge cost were reviewed.")
+    args = parser.parse_args()
+    root = args.repo_root.resolve()
+    output = args.output or root / "output.csv"
+    if args.score_samples:
+        result = score_samples(output, root / "dataset" / "sample_output.csv")
+        write_mismatch_report(result, root / "code" / "evaluation" / "sample_mismatches.md")
+        print(json.dumps({key: value for key, value in result.items() if key != "verdicts"}, indent=2))
+        if not args.llm_judge:
+            return
+    if args.llm_judge and args.judge_case_cost_cap_usd is None:
+        parser.error("LLM judge runs require --judge-case-cost-cap-usd")
+    if args.llm_judge and not args.confirm_full_run:
+        parser.error("500-case LLM judging requires --confirm-full-run after cost review")
+    provider = OpenAICompatibleProvider.from_env() if args.llm_judge else None
+    if provider is not None and (provider.input_cost_per_million_usd is None or provider.output_cost_per_million_usd is None):
+        parser.error("LLM judge runs require configured FAIRSHARE input/output token prices")
+    result = evaluate_run(root, output, use_llm_judge=args.llm_judge, provider=provider,
+                          judge_cost_cap_usd=args.judge_case_cost_cap_usd, trace_dir=args.trace_dir)
+    print(json.dumps({key: value for key, value in result.items() if key != "verdicts"}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

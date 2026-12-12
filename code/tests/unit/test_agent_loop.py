@@ -78,3 +78,26 @@ def test_provider_rejects_remote_http_and_embedded_credentials_without_network()
     provider = OpenAICompatibleProvider("https://user:pass@model.example/v1", "secret", "model")
     with pytest.raises(ValueError, match="credentials"):
         provider.complete([], [])
+
+
+def test_agent_cost_cap_fails_closed_when_provider_prices_are_unknown(tmp_path):
+    provider = ScriptedProvider([ModelReply(text=final_json())])
+    provider.estimate_max_cost = lambda input_chars, output_tokens: None
+    with pytest.raises(RuntimeError, match="without configured token prices"):
+        CampaignAgent(FakeToolset(), provider, trace_dir=tmp_path, max_case_cost_usd=0.10).run()
+    assert provider.calls == []
+
+
+def test_model_judge_requires_typed_boolean_verdicts(tmp_path):
+    from fairshare.evaluator import _judge_case
+
+    request = {"case_id": "case_judge", "question": "Use the evidence."}
+    evidence = {"brief": None, "scopes": [], "deliveries": [], "outcome_reports": [], "secondary_reports": [],
+                "ad_limits": [], "ads": [], "ab_tests": [], "video_segments": []}
+    row = {"evidence_refs_json": [], "allocations_json": []}
+    provider = ScriptedProvider([ModelReply(text=json.dumps({"evidence": "true", "reasoning": True, "decision": False, "issues": []}))])
+    verdict = _judge_case(provider, request, evidence, row, {"evidence": True}, trace_dir=tmp_path, max_cost_usd=None)
+    assert verdict["status"] == "judged"
+    assert verdict["evidence"] is False
+    assert verdict["reasoning"] is True
+    assert verdict["decision"] is False

@@ -64,7 +64,11 @@ class ToolRegistry:
             return ToolResult("Tool arguments do not match the allowlisted schema.", error=True)
         for key, value in arguments.items():
             schema = properties[key]
-            if schema.get("type") == "string" and (not isinstance(value, str) or len(value) > int(schema.get("maxLength", 200))):
+            if schema.get("type") == "string" and (
+                not isinstance(value, str)
+                or len(value) < int(schema.get("minLength", 0))
+                or len(value) > int(schema.get("maxLength", 200))
+            ):
                 return ToolResult("Tool string argument is invalid or too long.", error=True)
         try:
             result = definition.handler(arguments)
@@ -118,10 +122,15 @@ class CaseToolset:
 
     def _case_evidence(self, _: dict[str, Any]) -> ToolResult:
         source_ids = [self.case_id]
+        source_ids.extend(row["scope_id"] for row in self.evidence["scopes"])
+        source_ids.extend(row["delivery_id"] for row in self.evidence["deliveries"])
+        source_ids.extend(row["ad_id"] for row in self.evidence["ads"])
         for record in self.evidence["ad_limits"]:
             source_ids.append(record["limit_id"])
         source_ids.extend(record["report_id"] for record in self.evidence["outcome_reports"])
         source_ids.extend(record["report_id"] for record in self.evidence["secondary_reports"])
+        source_ids.extend(record["comparison_id"] for record in self.evidence["ab_tests"])
+        source_ids.extend(record["segment_report_id"] for record in self.evidence["video_segments"])
         return ToolResult(self._json(self.evidence), tuple(sorted(set(source_ids))))
 
     def _brief(self, _: dict[str, Any]) -> ToolResult:
