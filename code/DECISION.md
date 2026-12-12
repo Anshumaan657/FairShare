@@ -201,3 +201,67 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** Persist the pilot's computed case-usage rows as JSON and a compact Markdown table in that run's ignored artifact directory, next to outputs, checkpoints, and evaluation reports. Derive all counts from the saved case traces; do not fabricate usage for missing calls.
 - **Alternatives rejected and why:** Relying on terminal scrollback loses measurements and weakens reproducibility. Recounting traces manually duplicates logic and risks inconsistent totals.
 - **Consequences:** Each completed pilot has a durable case-level usage record; raw traces remain the source of truth and contain no API key.
+
+## 2026-12-12T23:33:36+05:30 — Throttle retries, batch judges, and enforce run freeze
+
+- **Status:** Accepted
+- **Context:** The user supplied the live project limits (15 RPM, 250,000 TPM, 500 RPD, 81 currently used), a $0 billing constraint, a 480-request daily stop with reset/resume at 13:30 IST, five-case judging batches, and a final prompt/model freeze requirement. Local attempt accounting showed a higher count than the dashboard snapshot, so execution must trust the more conservative local counter.
+- **Decision:** Set local RPM/TPM/RPD to 10/180,000/480 and count each retry as a separate attempt. Keep full evidence in the initial prompt and avoid redundant evidence-tool calls; invoke extra turns only for missing detail or media. Judge groups of five in one request, require exactly one typed verdict per requested case ID, trace the batch once, and disclose batch/token attribution in usage reports. Add a generic one-complete-reservation constraint and source-derived test-budget feasibility; pending secondary evidence cannot support applying a treatment edit. Persist a freeze manifest for model and prompt fingerprint before any full run.
+- **Alternatives rejected and why:** Counting retries only after completion can overshoot Google's RPD. A single group verdict obscures per-case accountability. Repeating already supplied evidence consumes quota. Trusting free-form rationale over settled metric status can recommend an unsafe edit. Starting a full run before validating a prompt/model fingerprint risks inconsistent results.
+- **Consequences:** Pilot measurement includes judge batching and conservative request counts. Full-run ordering, checkpoints, daily stop, and reset schedule are documented and will remain gated until the user confirms after reviewing the new pilot.
+
+## 2026-12-12T23:49:12+05:30 — Apply supplied Gemini quota and batch-verdict accounting
+
+- **Status:** Accepted
+- **Context:** The user confirmed 15 RPM, 250,000 TPM, and 500 RPD for `gemini-3.5-flash-lite`, with 81 requests used in the dashboard and no billing. The persisted local attempt count is 84, so the run must conservatively honor that higher starting count. The user requires at most five independent case verdicts per judge request and a 480-attempt stop.
+- **Decision:** Set `.env` and `.env.example` local throttle values to 10 RPM / 180,000 TPM / 480 RPD. Count every network attempt, including retries, before sending. Submit judge payloads in batches of at most five; validate exactly one typed verdict per requested case ID and report any missing/duplicate/unknown result as an error. Store one batch trace with its complete case ID set and link each per-case verdict to it. Attribute shared judge request/token use evenly in per-case views, while using undivided run-level trace totals for projections. Freeze both agent and judge prompts together with the selected model identity; reject full-run startup if the manifest is absent or does not match. Full-run input order is based on request complexity and each case remains independently checkpointed.
+- **Alternatives rejected and why:** Using the dashboard's lower snapshot despite higher local attempts could exceed the stated daily cap. A single verdict for a batch would prevent per-case review. Duplicating full batch token totals on every case would inflate usage. A model-only freeze would allow prompt drift mid-run.
+- **Consequences:** The ten-case pilot can measure the exact judge-call reduction and case-level attribution. Full execution remains gated by successful pilot review and explicit user confirmation.
+
+## 2026-12-13T00:01:00+05:30 — Repair invalid decision-critical evidence terms once
+
+- **Status:** Accepted
+- **Context:** The bounded agent already had one citation-repair turn for test-slot options. Invalid exact quotes or units on single-reservation, signed block-price, unit-contribution, incentive, or minimum-test-budget terms can otherwise silently prevent a supported decision, while unbounded retries threaten the free quota.
+- **Decision:** Permit the existing single repair turn when any decision-critical typed term fails code validation. Include validator feedback, the exact request question, and only current applicable ad-limit reasons. Require a complete response that preserves accepted terms, quotes exact source text, and omits unsupported terms. Keep the six-turn ceiling and do not retry a second time.
+- **Alternatives rejected and why:** Accepting unvalidated terms weakens spend safety. Repairing every creative/comparison field would waste requests on non-binding claims. Repeated correction loops could overspend the quota and obscure unresolved evidence.
+- **Consequences:** A necessary term correction can use one additional free-tier call; unresolved terms remain rejected and are surfaced to the evaluator.
+
+## 2026-12-13T00:08:56+05:30 — Require signed per-outcome value for net-value reservations
+
+- **Status:** Accepted
+- **Context:** In the first quota pilot, the agent extracted complete block prices and correctly described case 282's positive net value, but omitted the signed per-order contribution terms. The deterministic allocator therefore left the full budget unallocated. The generic term repair did not trigger because the term was missing rather than malformed.
+- **Decision:** For net-value requests without a structured outcome value, detect current applicable ad-limit reasons that explicitly state contribution per qualifying outcome and require one validated `unit_value_usd` per such limit before allocation. If absent, allow the single existing repair turn with those current source records. Clarify that `fixed_booking_option` terms require source-stated complete allocations/counts; full-budget reservation comparisons should use signed block and contribution terms, with projected counts calculated in Python.
+- **Alternatives rejected and why:** Inferring per-order contribution from historical aggregate revenue would not be supported by the signed terms. Treating a model rationale as a substitute for a typed value cannot safely rank options. Adding a case-specific fallback would violate the no-hardcoded-case rule.
+- **Consequences:** The planner remains fail-closed on missing value terms, while the agent receives one bounded chance to cite them before leaving supported spend unallocated.
+
+## 2026-12-13T00:17:05+05:30 — Require and evaluate per-arm minimum test budgets
+
+- **Status:** Accepted
+- **Context:** The second pilot omitted case 490's explicit $28 media minimum per arm, so the output did not compare the $56 test minimum with the $41 rollout remainder. Other slot tests with similar question language extracted this term correctly; the evaluator did not yet detect the omission.
+- **Decision:** Add a generic request-language cue for per-arm minimum/setup requirements. When such a cue exists, require a source-validated `test_budget_requirement`; if it is missing, use one bounded repair turn and emit an explicit infeasibility/completeness failure rather than inventing a price. Have the evaluator check extraction and recompute the budget comparison from the validated term.
+- **Alternatives rejected and why:** Treating absence as “no test cost” can make an unsupported test appear feasible. Parsing numeric prices into the allocator would bypass the required model extraction and exact source citation. Case-specific logic would hardcode the known sample.
+- **Consequences:** Case 490 will be checked using its exact request text, while other cases only activate this requirement when their wording provides a per-arm minimum or setup fee.
+
+
+## 2026-12-13T00:28:24+05:30 — Validate model explanations against computed rankings
+- **Status:** Accepted.
+- **Context:** The quota-batched pilot allocated case 282 to ad 34 using the computed net-contribution ranking, while the model rationale called ad 33 stronger and described ad 34 as lower contribution. The batched LLM judge missed that contradiction, and rejected model terms were leaking into the customer-facing rationale.
+- **Decision:** Keep model-authored rationale when it is consistent, but check ad-specific comparisons of the primary metric against the same eligible candidates and allocator ranking. When a conflict is detected, replace the conflicting rationale with a concise explanation derived from the selected candidate, spend, primary metric, and secondary-limit result; record the correction in comparisons/evidence references for audit. Keep validation warnings in evidence references, not the customer-facing rationale. Add deterministic regression coverage and rerun the varied pilot plus independent judge.
+- **Alternatives rejected and why:** Trusting only the LLM judge already failed on this example. Replacing all model explanations would remove useful model interpretation even when it is sound. Asking for a second model call on every case would add quota use and latency for no benefit where the first explanation is correct.
+- **Consequences:** Explanations remain model-authored when factual checks pass; detected primary-metric contradictions fail closed to a Python explanation tied to computed metrics. This is a bounded guard for explicit ad-specific primary-metric comparisons, not a general natural-language proof system.
+
+
+## 2026-12-13T00:37:21+05:30 — Require explicit placement-linked exclusion evidence
+- **Status:** Accepted.
+- **Context:** A pilot model turned positive targeting guidance (“US and Canada”) into an unlinked exclusion that removed the eligible US placement in case 433. The model was instructed not to create unlinked blanket exclusions, but term validation allowed one.
+- **Decision:** A restriction with `effect=exclude` must cite a known ad or scope and quote source text with an explicit prohibition, ineligibility, or non-serviceability cue. Unlinked or merely descriptive/positive targeting text remains a rejected model term and cannot alter allocation. Preserve the reason in evidence references and add unit/integration regressions.
+- **Alternatives rejected and why:** Trusting the model's `exclude` label can zero eligible placements from broad target descriptions. Treating every mention of a market as an exclusion would misread desired audiences as prohibitions.
+- **Consequences:** Only source-supported exclusions can constrain spend; ordinary brief targeting guidance remains explanatory. The rule adds no campaign-specific labels and leaves ambiguous claims unallocated only when other evidence fails.
+
+
+## 2026-12-13T00:38:12+05:30 — Extend rationale checks to numeric sign and selection claims
+- **Status:** Accepted.
+- **Context:** A fresh model response described a positive computed net contribution as negative and named the losing ad as selected. The first consistency guard only handled comparative adjectives and did not catch sign or selection claims.
+- **Decision:** Validate ad-specific positive/negative primary-metric claims and named selected/funded claims against the planner's eligible ranking and actual allocations. Rebuild a conflicted explanation from computed values; preserve the audit event and keep raw contradictory text only in the ignored trace.
+- **Alternatives rejected and why:** A second judge call is not a reliable safety boundary; the existing judge missed this same inconsistency. Adding ad IDs to case-specific code would not generalize to other campaigns.
+- **Consequences:** The guard covers explicit sign, comparative, and funded/selected assertions with known ad IDs; ambiguous prose remains subject to the independent LLM judge and evaluator checks.

@@ -34,7 +34,7 @@ class TraceWriter:
 
 def usage_from_trace(trace_dir: str | Path) -> dict[str, Any]:
     totals: dict[str, dict[str, Any]] = {}
-    total_attempts = total_retries = judge_calls = judge_retries = 0
+    total_attempts = total_retries = judge_calls = judge_retries = judge_batches = judge_cases = 0
     agent_calls = judge_completed_calls = 0
     agent_input_tokens = agent_output_tokens = judge_input_tokens = judge_output_tokens = 0
     for path in sorted(Path(trace_dir).glob("*.jsonl")):
@@ -43,7 +43,10 @@ def usage_from_trace(trace_dir: str | Path) -> dict[str, Any]:
             if event.get("event") in {"model_response", "model_error", "judge_error"}:
                 total_attempts += int(event.get("attempts", 1 if event.get("event") == "model_response" else 0))
                 total_retries += int(event.get("retries", 0))
-            if event.get("event") == "model_response" and event.get("phase") == "judge":
+            if event.get("event") == "judge_batch_request":
+                judge_batches += 1
+                judge_cases += len(event.get("case_ids", []))
+            if event.get("event") == "model_response" and event.get("phase") in {"judge", "judge_batch"}:
                 judge_calls += int(event.get("attempts", 1))
                 judge_retries += int(event.get("retries", 0))
                 judge_completed_calls += 1
@@ -70,6 +73,7 @@ def usage_from_trace(trace_dir: str | Path) -> dict[str, Any]:
     return {"models": list(totals.values()), "total_calls": sum(x["calls"] for x in totals.values()),
             "total_attempts": total_attempts, "total_retries": total_retries,
             "judge_calls": judge_calls, "judge_retries": judge_retries,
+            "judge_batches": judge_batches, "judge_cases": judge_cases,
             "agent_calls": agent_calls, "judge_completed_calls": judge_completed_calls,
             "agent_attempts": max(0, total_attempts - judge_calls),
             "agent_retries": max(0, total_retries - judge_retries),
