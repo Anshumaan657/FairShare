@@ -65,3 +65,11 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** Invoke ffmpeg with only a small allowlist of runtime variables (`PATH`, locale, and temporary-directory settings); never pass provider or arbitrary caller environment variables to the child process.
 - **Alternatives rejected and why:** Default environment inheritance unnecessarily shares credentials with a complex media parser. Scrubbing a handful of named secret variables is fragile because providers may use different key names.
 - **Consequences:** ffmpeg can read local assets without access to model credentials; the environment boundary is covered by a unit test.
+
+## 2026-12-12T20:13:45+05:30 — Validated submission packaging
+
+- **Status:** Accepted
+- **Context:** The challenge expects a code ZIP containing reproducible code, full-run traces, and evaluation reports, while excluding the corpus, caches, checkpoints, local secrets, and generated CSV/zips.
+- **Decision:** Add a standard-library packaging command that takes the full-run trace directory explicitly, validates 500 output rows plus 500 evaluator verdicts and usage reporting, and archives only code deliverables with generated traces under `traces/`. Exclude local config, caches, checkpoints, build artifacts, and nested archives.
+- **Alternatives rejected and why:** A broad recursive archive can leak `.env`, temporary artifacts, or dataset files. Manual ZIP selection is easy to get wrong under the deadline.
+- **Consequences:** Packaging fails visibly when required run artifacts are missing and produces a code ZIP with the repository's prescribed internal paths.
