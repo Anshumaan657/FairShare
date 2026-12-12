@@ -202,8 +202,6 @@ def test_agent_reports_terms_and_citations_rejected_by_validation(tmp_path):
 
 
 def test_agent_repairs_an_invalid_slot_quote_once_with_current_source_text(tmp_path):
-    from copy import deepcopy
-
     quote = "US slot for ad_1 costs $10, needs 2 users per arm, has capacity 2, delivers 2 per day, starts June 5, review 1 day."
     class SlotToolset(FakeToolset):
         case_id = "request_slot"

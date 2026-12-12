@@ -1,4 +1,5 @@
 from evaluation.pilot_selection import select_pilots
+from evaluation.run_pilot import _save_case_usage
 
 
 def test_dynamic_pilot_selects_four_slot_cases_and_varied_objectives():
@@ -17,3 +18,15 @@ def test_dynamic_pilot_selects_four_slot_cases_and_varied_objectives():
     assert {item["objective"] for item in selected["ten"]} == {
         "cost_per_outcome", "net_value", "max_confirmed_outcomes",
     }
+
+
+def test_case_usage_report_persists_attempts_retries_and_tokens(tmp_path):
+    import json
+    row = {"case_id": "case_a", "requests": 2, "retries": 1, "input_tokens": 10,
+           "output_tokens": 5, "judge_requests": 1, "judge_retries": 0,
+           "judge_input_tokens": 7, "judge_output_tokens": 2}
+    _save_case_usage(tmp_path, [row])
+    assert json.loads((tmp_path / "case_usage.json").read_text()) == [row]
+    report = (tmp_path / "case_usage.md").read_text()
+    assert "Case | Agent attempts | Agent retries" in report
+    assert "| case_a | 2 | 1 | 10 | 5 | 1 | 0 | 7 | 2 |" in report
