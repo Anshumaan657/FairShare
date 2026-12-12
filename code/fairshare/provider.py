@@ -38,6 +38,29 @@ class ModelProvider(Protocol):
     def estimate_max_cost(self, input_chars: int, max_output_tokens: int) -> float | None: ...
 
 
+PROVIDER_ENV_KEYS = {
+    "FAIRSHARE_API_KEY", "FAIRSHARE_API_BASE_URL", "FAIRSHARE_MODEL",
+    "FAIRSHARE_INPUT_COST_PER_MILLION_USD", "FAIRSHARE_OUTPUT_COST_PER_MILLION_USD",
+}
+
+
+def load_local_provider_env(path: str | Path) -> None:
+    """Load literal FAIRSHARE key/value lines without evaluating shell syntax."""
+    config = Path(path)
+    if not config.is_file():
+        return
+    for raw_line in config.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = (part.strip() for part in line.split("=", 1))
+        if key not in PROVIDER_ENV_KEYS or key in os.environ:
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        os.environ[key] = value
+
+
 @dataclass
 class OpenAICompatibleProvider:
     """Small configurable chat-completions client with strict time/size bounds."""
@@ -52,7 +75,9 @@ class OpenAICompatibleProvider:
     provider_name: str = "openai-compatible"
 
     @classmethod
-    def from_env(cls) -> "OpenAICompatibleProvider":
+    def from_env(cls, env_file: str | Path | None = None) -> "OpenAICompatibleProvider":
+        if env_file is not None:
+            load_local_provider_env(env_file)
         key = os.environ.get("FAIRSHARE_API_KEY", "")
         base_url = os.environ.get("FAIRSHARE_API_BASE_URL", "")
         model = os.environ.get("FAIRSHARE_MODEL", "")

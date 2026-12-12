@@ -49,3 +49,19 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** Add a CLI runner that processes each request independently, persists atomic checkpoints keyed by input/evidence/model configuration, and writes validated CSV rows incrementally. Keep metric aggregation, cap revision selection, eligibility, allocation, and output validation deterministic; use the bounded provider for question-specific evidence terms, creative inspection, and rationale. Add deterministic decision checks and an optional bounded LLM judge that emits one verdict per request; score the 37 worked plans on placements, amounts, leftover, and metrics.
 - **Alternatives rejected and why:** A single all-or-nothing batch loses completed work after interruption. Model-authored allocation breaks cap enforcement. An LLM-only evaluator cannot reliably verify arithmetic and hard limits.
 - **Consequences:** The pipeline can resume from a known case checkpoint and preserve every case result; paid model execution is opt-in and traceable. The judge adds cost only when explicitly enabled.
+
+## 2026-12-12T20:09:44+05:30 — Local ignored provider configuration
+
+- **Status:** Accepted
+- **Context:** The execution environment has no provider variables set. The user must be able to configure a provider for the paid pilot without sending credentials in chat or committing them.
+- **Decision:** Keep process environment variables as the primary configuration and support an optional repository-root `.env` file parsed as literal key/value lines for only the documented `FAIRSHARE_*` keys. Existing process variables take precedence; parsing never evaluates shell syntax or logs values. Keep `.env` ignored and track only `.env.example` with empty placeholders.
+- **Alternatives rejected and why:** Asking the user to paste a key into chat would expose a secret. Requiring an installed dotenv package adds dependency/setup risk under the deadline.
+- **Consequences:** The provider can be configured locally for the pilot and full run while credentials remain out of source control and traces.
+
+## 2026-12-12T20:12:07+05:30 — Keep provider credentials out of media subprocesses
+
+- **Status:** Accepted
+- **Context:** Creative inspection invokes ffmpeg on local media after the provider key is loaded into the runner process. Inheriting the complete process environment would expose that key to a parser handling untrusted media.
+- **Decision:** Invoke ffmpeg with only a small allowlist of runtime variables (`PATH`, locale, and temporary-directory settings); never pass provider or arbitrary caller environment variables to the child process.
+- **Alternatives rejected and why:** Default environment inheritance unnecessarily shares credentials with a complex media parser. Scrubbing a handful of named secret variables is fragile because providers may use different key names.
+- **Consequences:** ffmpeg can read local assets without access to model credentials; the environment boundary is covered by a unit test.
