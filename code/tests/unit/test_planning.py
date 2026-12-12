@@ -74,6 +74,28 @@ def test_explicit_reason_unit_price_converts_remaining_capacity_to_a_dollar_ceil
     assert not any("remaining_capacity" in warning for warning in result["_warnings"])
 
 
+def test_zero_remaining_units_bind_spend_at_zero_without_inventing_a_price():
+    from copy import deepcopy
+
+    evidence = {
+        "request": {"case_id": "case_x", "campaign_id": "campaign_x", "question": "Fund if evidence passes.",
+                    "as_of": "2026-06-05", "decision_deadline": "2026-06-10", "budget_usd": "50",
+                    "objective": "cost_per_outcome", "success_event": "purchase", "outcome_value_usd": "",
+                    "incentive_cost_usd": "", "secondary_metric": "return_rate", "secondary_operator": "<=", "secondary_limit_pct": "8"},
+        "brief": None,
+        "scopes": [{"scope_id": "scope_x", "eligible": 1, "max_spend_usd": 100}],
+        "deliveries": [{"delivery_id": "delivery_x", "scope_id": "scope_x", "ad_id": "ad_x", "delivery_date": "2026-06-01", "spend_usd": 10}],
+        "outcome_reports": [{"report_id": "out_x", "delivery_id": "delivery_x", "event": "purchase", "stage": "outcome", "count": 2, "reported_on": "2026-06-03", "settles_on": None, "measurement_definition": "one purchase"}],
+        "secondary_reports": [{"report_id": "secondary_x", "delivery_id": "delivery_x", "metric": "return_rate", "numerator": 1, "denominator": 50, "window_days": 1, "reported_on": "2026-06-03", "settles_on": None}],
+        "ad_limits": [{"limit_id": "limit_x", "ad_id": "ad_x", "scope_id": "scope_x", "max_spend_usd": None, "remaining_capacity": 0, "effective_on": "2026-06-01", "reported_on": "2026-06-01", "available_as_of": True, "reported_by_cutoff": True, "effective_by_cutoff": True, "reason": "Inventory exhausted."}],
+        "ads": [{"ad_id": "ad_x"}], "ab_tests": [], "video_segments": [],
+    }
+    result = create_plan(deepcopy(evidence), [], None)
+    assert result["allocations_json"] == []
+    assert result["unallocated_budget_usd"] == "50.00"
+    assert any("zero units" in warning and "$0" in warning for warning in result["_warnings"])
+
+
 def test_linked_exclusion_term_removes_only_its_placement_and_cites_the_source():
     evidence = {
         "request": {"case_id": "case_x", "campaign_id": "campaign_x", "question": "Do not fund ad_x in scope_x.",

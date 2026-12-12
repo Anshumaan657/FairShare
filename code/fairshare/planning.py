@@ -113,7 +113,10 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
             price_term = _term_for(valid_terms, kind="unit_value_usd", source_id=limit_id, ad_id=ad_id, scope_id=scope_id)
             price_term = price_term or _term_for(valid_terms, kind="price_usd", source_id=limit_id, ad_id=ad_id, scope_id=scope_id)
             reason = str(limit.get("reason") or "")
-            if capacity is not None and price_term and re.search(r"\b(per\s+(unit|order|download|lead)|each\s+(unit|order|download|lead))\b", reason, re.I):
+            if capacity == 0:
+                capacity_spend = Decimal("0.00")
+                warnings.append(f"{ad_id}@{scope_id}: remaining_capacity is zero units; the evidenced inventory cap binds spend at $0.")
+            elif capacity is not None and price_term and re.search(r"\b(per\s+(unit|order|download|lead)|each\s+(unit|order|download|lead))\b", reason, re.I):
                 capacity_spend = Decimal(str(capacity)) * Decimal(str(price_term["value"]))
                 refs[limit_id] = reason
             elif capacity is not None:
