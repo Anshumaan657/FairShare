@@ -272,4 +272,3 @@ def evaluate_run(repo_root: str | Path, output_csv: str | Path, *, trace_dir: st
             lines.append("- No model calls found in the trace directory.")
         (reports / "usage_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return result
-
