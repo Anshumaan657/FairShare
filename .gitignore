@@ -1,0 +1,32 @@
+# Submission output and chat traces
+/log.txt
+/agent-trace/
+/agent-trace.zip
+/output.csv
+*.zip
+/traces/
+/code/traces/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python caches and environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+code/.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Agent checkpoints and local run state
+/checkpoints/
+/code/checkpoints/
+/code/.checkpoints/
+.cache/
+.work/
