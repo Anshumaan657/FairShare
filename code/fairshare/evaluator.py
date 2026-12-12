@@ -46,7 +46,6 @@ def _d(value: Any) -> Decimal:
         raise InvalidOperation
     return result
 
-
 def _deterministic_check(request: dict[str, str], evidence: dict[str, Any], row: dict[str, Any] | None,
                          *, traces: Path) -> dict[str, Any]:
     issues: list[str] = []

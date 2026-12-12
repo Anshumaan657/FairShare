@@ -176,4 +176,3 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
         "evidence_refs_json": refs_json, "rationale": rationale[:1200],
         "_warnings": sorted(set(warnings)),
     }
-

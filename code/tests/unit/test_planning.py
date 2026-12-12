@@ -48,4 +48,3 @@ def test_unpriced_remaining_capacity_is_flagged_without_zeroing_placement():
     assert result["allocations_json"] == [{"ad_variant_id": "ad_x", "scope": {"scope_id": "scope_x"}, "allocation_usd": 50.0}]
     assert any("no validated price conversion" in warning for warning in result["_warnings"])
     assert any("no validated price conversion" in ref["detail"] for ref in result["evidence_refs_json"])
-
