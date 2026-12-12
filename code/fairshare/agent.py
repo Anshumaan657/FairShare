@@ -128,8 +128,15 @@ class CampaignAgent:
         self.trace.append("case_start", case_id=request["case_id"], as_of=request["as_of"], max_turns=self.max_turns)
 
         for turn in range(1, self.max_turns + 1):
-            estimate = self.provider.estimate_max_cost(sum(len(str(message.get("content", ""))) for message in messages), self.max_output_tokens)
-            if self.max_case_cost_usd is not None and estimate is not None and total_cost + estimate > self.max_case_cost_usd:
+            prompt_chars = sum(len(str(message.get("content", ""))) for message in messages)
+            prompt_chars += len(json.dumps(registry.schemas(), ensure_ascii=False))
+            # Reserve a conservative image-token allowance; actual vision tokenization is provider-specific.
+            prompt_chars += len(pending_images) * 80_000
+            estimate = self.provider.estimate_max_cost(prompt_chars, self.max_output_tokens)
+            if self.max_case_cost_usd is not None and estimate is None:
+                self.trace.append("cost_cap", turn=turn, error="provider pricing unavailable", spent_usd=total_cost)
+                raise RuntimeError("Cannot enforce per-case model cost cap without configured token prices")
+            if self.max_case_cost_usd is not None and total_cost + estimate > self.max_case_cost_usd:
                 self.trace.append("cost_cap", turn=turn, estimated_next_call_usd=estimate, spent_usd=total_cost)
                 raise RuntimeError("Per-case model cost cap reached before a safe next call")
             self.trace.append("model_request", turn=turn, messages=messages, tool_names=list(registry.definitions), attached_images=[p.name for p in pending_images])
@@ -142,16 +149,22 @@ class CampaignAgent:
             input_tokens += reply.input_tokens
             output_tokens += reply.output_tokens
             turn_cost = _response_cost(self.provider, reply)
+            cost_overrun = False
             if turn_cost is None:
                 cost_known = False
             else:
                 total_cost += turn_cost
+                cost_overrun = self.max_case_cost_usd is not None and total_cost > self.max_case_cost_usd
             self.trace.append(
                 "model_response", turn=turn, provider=reply.provider, model=reply.model,
                 input_tokens=reply.input_tokens, output_tokens=reply.output_tokens,
                 estimated_cost_usd=turn_cost, finish_reason=reply.finish_reason,
                 text=reply.text, tool_names=[call.get("name") for call in reply.tool_calls],
             )
+            if cost_overrun:
+                self.trace.append("cost_overrun", turn=turn, actual_estimated_cost_usd=total_cost,
+                                  limit_usd=self.max_case_cost_usd)
+                raise RuntimeError("Reported model usage exceeded the configured per-case cost cap")
             if reply.tool_calls:
                 if len(reply.tool_calls) > MAX_TOOLS_PER_TURN or tool_calls + len(reply.tool_calls) > 12:
                     raise RuntimeError("Agent exceeded the bounded tool-call limit")

@@ -1,0 +1,28 @@
+# FairShare
+
+FairShare uses a bounded language-model agent to parse question terms, select case-pinned evidence tools, inspect relevant creatives, and explain a recommendation. Python computes metrics, resolves applicable ad revisions, enforces independent ad and scope caps, allocates budget, and validates the CSV.
+
+## Run
+
+Requires Python 3.10+ and the standard library. Tests use `pytest`.
+
+```bash
+python3 -m pytest -c code/pytest.ini code/tests/unit code/tests/integration -q
+python3 code/main.py --samples --no-model --output code/.cache/sample-baseline.csv
+python3 code/evaluation/main.py --score-samples --output code/.cache/sample-baseline.csv
+```
+
+Before a paid pilot, set `FAIRSHARE_API_KEY`, `FAIRSHARE_API_BASE_URL`, `FAIRSHARE_MODEL`, `FAIRSHARE_INPUT_COST_PER_MILLION_USD`, and `FAIRSHARE_OUTPUT_COST_PER_MILLION_USD`. No credentials belong in files or traces. A targeted pilot uses `--samples --case-ids <comma-separated-ids> --max-case-cost-usd <cap> --trace-dir code/traces/pilot`. Use the same trace and checkpoint directories to resume a run.
+
+The full scored run requires a separately reviewed cost estimate and `--confirm-full-run`. Successful cases resume from compatible checkpoints; failed cases are retried on the next invocation:
+
+```bash
+python3 code/main.py --max-case-cost-usd <approved-per-case-cap> --confirm-full-run --trace-dir code/traces/full-run
+python3 code/evaluation/main.py --output output.csv --trace-dir code/traces/full-run
+```
+
+Add `--llm-judge --judge-case-cost-cap-usd <approved-per-case-cap> --confirm-full-run` to request one additional judge call for each scored case. The judge is optional; deterministic evidence, arithmetic, eligibility, cap, budget, and secondary-limit checks always run. The 37-sample scorer reports every field-level mismatch in `evaluation/sample_mismatches.md`.
+
+## Reproducibility
+
+The output and evaluator use evidence available at each request's `as_of`. Model name, prompt, evidence, and decision version determine checkpoint compatibility. Resume from the same checkpoint and trace directories; model wording and visual interpretation can vary by provider. The provider loop is limited to six model turns, twelve read-only tool calls, and configured per-case cost caps.

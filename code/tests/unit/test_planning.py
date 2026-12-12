@@ -1,0 +1,50 @@
+from fairshare.planning import select_applicable_limit
+from fairshare.planning import create_plan
+
+
+def test_limit_selector_applies_cutoff_and_reason_status_not_minimum():
+    rows = [
+        {"limit_id": "old", "effective_on": "2026-06-01", "reported_on": "2026-06-01",
+         "max_spend_usd": 20, "remaining_capacity": None, "reason": "Superseded by updated limit."},
+        {"limit_id": "current", "effective_on": "2026-06-03", "reported_on": "2026-06-03",
+         "max_spend_usd": 80, "remaining_capacity": None, "reason": "Current signed cap."},
+        {"limit_id": "future", "effective_on": "2026-06-07", "reported_on": "2026-06-04",
+         "max_spend_usd": 0, "remaining_capacity": 0, "reason": "Next window cap."},
+    ]
+    for row in rows:
+        row["reported_by_cutoff"] = row["reported_on"] <= "2026-06-05"
+        row["effective_by_cutoff"] = row["effective_on"] <= "2026-06-05"
+    selected, warnings = select_applicable_limit(rows, as_of="2026-06-05")
+    assert selected["limit_id"] == "current"
+    assert selected["max_spend_usd"] == 80
+    assert warnings == []
+
+
+def test_conflicting_latest_limit_revisions_are_flagged_and_not_applied():
+    rows = [
+        {"limit_id": "a", "effective_on": "2026-06-01", "reported_on": "2026-06-01", "max_spend_usd": 20, "remaining_capacity": None, "reason": "Signed cap."},
+        {"limit_id": "b", "effective_on": "2026-06-01", "reported_on": "2026-06-01", "max_spend_usd": 80, "remaining_capacity": None, "reason": "Revised signed cap."},
+    ]
+    selected, warnings = select_applicable_limit(rows, as_of="2026-06-05")
+    assert selected is None
+    assert warnings and "Conflicting" in warnings[0]
+
+
+def test_unpriced_remaining_capacity_is_flagged_without_zeroing_placement():
+    evidence = {
+        "request": {"case_id": "case_x", "campaign_id": "campaign_x", "question": "Fund if evidence passes.",
+                    "as_of": "2026-06-05", "decision_deadline": "2026-06-10", "budget_usd": "50",
+                    "objective": "cost_per_outcome", "success_event": "purchase", "outcome_value_usd": "",
+                    "incentive_cost_usd": "", "secondary_metric": "return_rate", "secondary_operator": "<=", "secondary_limit_pct": "8"},
+        "brief": None,
+        "scopes": [{"scope_id": "scope_x", "eligible": 1, "max_spend_usd": 100}],
+        "deliveries": [{"delivery_id": "delivery_x", "scope_id": "scope_x", "ad_id": "ad_x", "delivery_date": "2026-06-01", "spend_usd": 10}],
+        "outcome_reports": [{"report_id": "out_x", "delivery_id": "delivery_x", "event": "purchase", "stage": "outcome", "count": 2, "reported_on": "2026-06-03", "settles_on": None, "measurement_definition": "one purchase"}],
+        "secondary_reports": [{"report_id": "secondary_x", "delivery_id": "delivery_x", "metric": "return_rate", "numerator": 1, "denominator": 50, "window_days": 1, "reported_on": "2026-06-03", "settles_on": None}],
+        "ad_limits": [{"limit_id": "limit_x", "ad_id": "ad_x", "scope_id": "scope_x", "max_spend_usd": None, "remaining_capacity": 2, "effective_on": "2026-06-01", "reported_on": "2026-06-01", "available_as_of": True, "reported_by_cutoff": True, "effective_by_cutoff": True, "reason": "Two units remain; no price is supplied."}],
+        "ads": [{"ad_id": "ad_x"}], "ab_tests": [], "video_segments": [],
+    }
+    result = create_plan(evidence, [], None)
+    assert result["allocations_json"] == [{"ad_variant_id": "ad_x", "scope": {"scope_id": "scope_x"}, "allocation_usd": 50.0}]
+    assert any("no validated price conversion" in warning for warning in result["_warnings"])
+    assert any("no validated price conversion" in ref["detail"] for ref in result["evidence_refs_json"])
