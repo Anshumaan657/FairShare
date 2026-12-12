@@ -1,0 +1,116 @@
+"""Validate and package FairShare code, reports, and full-run traces."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import os
+import tempfile
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fairshare.scorer import OUTPUT_FIELDS
+
+
+EXCLUDED_PARTS = {".venv", "venv", "node_modules", "__pycache__", ".cache", ".checkpoints", "build", "dist"}
+EXCLUDED_SUFFIXES = {".pyc", ".zip"}
+
+
+def _validate_run(root: Path, trace_dir: Path, *, expected_requests: int = 500) -> None:
+    output_path = root / "output.csv"
+    with output_path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames != OUTPUT_FIELDS:
+            raise ValueError("output.csv header does not match the required schema")
+        rows = list(reader)
+    ids = [row.get("case_id", "") for row in rows]
+    if len(rows) != expected_requests or len(set(ids)) != expected_requests:
+        raise ValueError(f"output.csv must contain {expected_requests} unique request rows")
+
+    evaluation_path = root / "code" / "evaluation" / "evaluation.md"
+    evaluation = evaluation_path.read_text(encoding="utf-8")
+    if f"Missing: 0; extra: 0; duplicate: 0" not in evaluation:
+        raise ValueError("evaluation.md must confirm complete, unique output coverage")
+    verdict_lines = [line for line in evaluation.splitlines() if line.startswith("- `") and "LLM judge judged" in line]
+    if len(verdict_lines) != expected_requests:
+        raise ValueError(f"evaluation.md must contain {expected_requests} completed per-case LLM-judge verdicts")
+    usage = (root / "code" / "evaluation" / "usage_report.md").read_text(encoding="utf-8")
+    if "Total tokens:" not in usage or "Estimated total cost" not in usage:
+        raise ValueError("usage_report.md is incomplete")
+    mismatches = (root / "code" / "evaluation" / "sample_mismatches.md").read_text(encoding="utf-8")
+    if "Passed: 37/37" not in mismatches:
+        raise ValueError("The 37-sample scorer report must show 37/37 passed")
+    agent_traces = [path for path in trace_dir.rglob("*.jsonl") if not path.name.startswith("judge-")]
+    if len(agent_traces) < expected_requests:
+        raise ValueError(f"Expected at least {expected_requests} scored case traces")
+
+
+def _safe_arcname(path: Path, base: Path) -> str:
+    relative = path.relative_to(base).as_posix()
+    if relative.startswith("../") or relative.startswith("/"):
+        raise ValueError("Archive path escapes code directory")
+    return relative
+
+
+def package_submission(repo_root: str | Path, trace_dir: str | Path, *, expected_requests: int = 500) -> Path:
+    root = Path(repo_root).resolve()
+    code_dir = (root / "code").resolve()
+    traces = Path(trace_dir).resolve()
+    if not traces.is_dir():
+        raise FileNotFoundError("Full-run trace directory not found")
+    try:
+        traces.relative_to((code_dir / "traces").resolve())
+    except ValueError as exc:
+        raise ValueError("Scored traces must be stored under code/traces") from exc
+    _validate_run(root, traces, expected_requests=expected_requests)
+
+    output = root / "code.zip"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(prefix=".code.", suffix=".zip", dir=root)
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(temporary_name, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            for path in sorted(code_dir.rglob("*")):
+                if not path.is_file() or path.is_symlink() or EXCLUDED_PARTS.intersection(path.parts):
+                    continue
+                try:
+                    path.relative_to(code_dir / "traces")
+                    continue
+                except ValueError:
+                    pass
+                if path.name == ".env" or (path.name.startswith(".env") and path.name != ".env.example"):
+                    continue
+                if path.suffix.lower() in EXCLUDED_SUFFIXES:
+                    continue
+                archive.write(path, _safe_arcname(path, code_dir))
+            for path in sorted(traces.rglob("*.jsonl")):
+                if path.is_file() and not path.is_symlink():
+                    arcname = (Path("traces") / path.relative_to(traces)).as_posix()
+                    archive.write(path, arcname)
+        if output.exists():
+            suffix = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            backup = root / f"code.zip.previous-{suffix}"
+            counter = 1
+            while backup.exists():
+                backup = root / f"code.zip.previous-{suffix}-{counter}"
+                counter += 1
+            output.replace(backup)
+        os.replace(temporary_name, output)
+    finally:
+        if os.path.exists(temporary_name):
+            os.unlink(temporary_name)
+    return output
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--trace-dir", type=Path, required=True, help="Dedicated code/traces directory for the final 500-case run.")
+    parser.add_argument("--expected-requests", type=int, default=500, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    print(package_submission(args.repo_root, args.trace_dir, expected_requests=args.expected_requests))
+
+
+if __name__ == "__main__":
+    main()
