@@ -97,3 +97,11 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** Preserve rejected term/creative/comparison summaries on `AgentResult` and surface bounded rejection reasons in the plan's decision warnings and citations. Keep rejected objects out of the actionable output arrays.
 - **Alternatives rejected and why:** Silently dropping invalid model output hides uncertainty. Emitting rejected claims as recommendations would weaken citation guarantees.
 - **Consequences:** The plan remains conservative while its report shows which model claims failed source/shape validation.
+
+## 2026-12-12T20:35:25+05:30 — Zero remaining units are a binding cap
+
+- **Status:** Accepted
+- **Context:** Dollar conversion is unknown for some `remaining_capacity` records. The rule must avoid inventing a dollar ceiling while still respecting an explicitly exhausted inventory limit.
+- **Decision:** If the selected applicable record says `remaining_capacity = 0`, set its spend ceiling to $0 because no positive unit capacity remains. For positive unit counts, require a cited price/conversion; otherwise warn and do not infer a dollar cap.
+- **Alternatives rejected and why:** Treating every unknown capacity as $0 would suppress supported spend; ignoring an explicit zero would allocate against exhausted inventory.
+- **Consequences:** The zero case is the only unit count that binds without a price conversion, and both zero and positive unknown capacities remain visible in evidence warnings.
