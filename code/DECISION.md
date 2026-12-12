@@ -193,3 +193,11 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** Permit one repair turn for rejected `test_slot_option` terms, including validator reasons and current applicable ad-limit source text. Require exact contiguous quotes without omissions; validate shared timing values against the full cited record. Preserve the existing turn/tool bounds and trace the repair attempt. Deterministic code still calculates feasibility and final explanation.
 - **Alternatives rejected and why:** Treating an invalid quote as valid weakens evidence guarantees. Inferring slot details from prose in Python would create a brittle parser. Unbounded retries could exceed the free quota and turn limit.
 - **Consequences:** A source-backed option can be repaired once without relaxing validation; unresolved or repeated failures remain unplanned and visible.
+
+## 2026-12-12T23:22:38+05:30 — Persist pilot case-level usage
+
+- **Status:** Accepted
+- **Context:** The pilot CLI printed per-case agent/judge request attempts, retries, and tokens, but only persisted run-level usage and evaluation reports. Case-level numbers must remain reviewable after the command exits.
+- **Decision:** Persist the pilot's computed case-usage rows as JSON and a compact Markdown table in that run's ignored artifact directory, next to outputs, checkpoints, and evaluation reports. Derive all counts from the saved case traces; do not fabricate usage for missing calls.
+- **Alternatives rejected and why:** Relying on terminal scrollback loses measurements and weakens reproducibility. Recounting traces manually duplicates logic and risks inconsistent totals.
+- **Consequences:** Each completed pilot has a durable case-level usage record; raw traces remain the source of truth and contain no API key.
