@@ -111,6 +111,7 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
         if limit and limit_id:
             refs[limit_id] = str(limit.get("reason") or "Applicable ad-specific limit record.")
             price_term = _term_for(valid_terms, kind="unit_value_usd", source_id=limit_id, ad_id=ad_id, scope_id=scope_id)
+            price_term = price_term or _term_for(valid_terms, kind="price_usd", source_id=limit_id, ad_id=ad_id, scope_id=scope_id)
             reason = str(limit.get("reason") or "")
             if capacity is not None and price_term and re.search(r"\b(per\s+(unit|order|download|lead)|each\s+(unit|order|download|lead))\b", reason, re.I):
                 capacity_spend = Decimal(str(capacity)) * Decimal(str(price_term["value"]))
