@@ -3,7 +3,7 @@ import json
 import pytest
 
 from fairshare.agent import CampaignAgent, SYSTEM_PROMPT
-from fairshare.provider import ModelReply, OpenAICompatibleProvider, ScriptedProvider
+from fairshare.provider import ModelReply, OpenAICompatibleProvider, ScriptedProvider, load_local_provider_env
 from fairshare.tools import ToolDefinition, ToolRegistry, ToolResult
 
 
@@ -101,3 +101,28 @@ def test_model_judge_requires_typed_boolean_verdicts(tmp_path):
     assert verdict["evidence"] is False
     assert verdict["reasoning"] is True
     assert verdict["decision"] is False
+
+
+def test_local_provider_env_reads_only_literal_allowlisted_values(tmp_path, monkeypatch):
+    config = tmp_path / ".env"
+    marker = tmp_path / "should-not-run"
+    config.write_text(f"FAIRSHARE_API_KEY='local-secret'\nOTHER=value\nFAIRSHARE_MODEL=$(touch {marker})\n", encoding="utf-8")
+    monkeypatch.delenv("FAIRSHARE_API_KEY", raising=False)
+    monkeypatch.delenv("FAIRSHARE_MODEL", raising=False)
+    load_local_provider_env(config)
+    import os
+    assert os.environ["FAIRSHARE_API_KEY"] == "local-secret"
+    assert os.environ["FAIRSHARE_MODEL"] == f"$(touch {marker})"
+    assert not marker.exists()
+    assert "OTHER" not in os.environ
+
+
+def test_ffmpeg_subprocess_receives_no_provider_secrets(monkeypatch):
+    from fairshare.media import _ffmpeg_environment
+
+    monkeypatch.setenv("FAIRSHARE_API_KEY", "not-for-child-process")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    child_env = _ffmpeg_environment()
+    assert child_env["PATH"] == "/usr/bin"
+    assert set(child_env) <= {"PATH", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP"}
+    assert "FAIRSHARE_API_KEY" not in child_env

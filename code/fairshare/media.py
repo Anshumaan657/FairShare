@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 from .store import EvidenceStore
+
+
+def _ffmpeg_environment() -> dict[str, str]:
+    allowed = {"PATH", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP"}
+    return {key: value for key, value in os.environ.items() if key in allowed}
 
 
 class MediaInspector:
@@ -46,7 +52,8 @@ class MediaInspector:
                     "-frames:v", "1", "-q:v", "3", str(destination),
                 ]
                 try:
-                    subprocess.run(command, check=True, timeout=12, capture_output=True, shell=False)
+                    subprocess.run(command, check=True, timeout=12, capture_output=True, shell=False,
+                                   env=_ffmpeg_environment())
                 except (OSError, subprocess.SubprocessError):
                     continue
             if destination.is_file() and destination.stat().st_size <= 5_000_000:
