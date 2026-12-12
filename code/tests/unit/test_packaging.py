@@ -41,4 +41,3 @@ def test_packager_checks_run_artifacts_and_excludes_local_secrets(tmp_path):
     assert ".env" not in names
     assert ".cache/temporary.bin" not in names
     assert "traces/case_x.jsonl" in names
-
