@@ -89,3 +89,11 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** Allow the evaluator CLI and API to select explicit scored case IDs and write pilot reports to a separate directory. Preserve the complete scored request set as the default and the required full-run report path for final evaluation.
 - **Alternatives rejected and why:** Running the 500-case evaluator against a ten-row pilot creates hundreds of misleading missing-output failures and conflates pilot usage with full-run usage. Hand-written pilot checks duplicate evaluator logic.
 - **Consequences:** Pilot metrics and LLM judge can be measured on ten varied requests without overwriting the final report or starting the full run.
+
+## 2026-12-12T20:29:00+05:30 — Surface rejected model recommendations
+
+- **Status:** Accepted
+- **Context:** Source-invalid question terms, creative suggestions, or comparisons are rejected by validation and traced, but the CSV plan previously omitted those rejections, making the user-facing reason for a conservative plan hard to see.
+- **Decision:** Preserve rejected term/creative/comparison summaries on `AgentResult` and surface bounded rejection reasons in the plan's decision warnings and citations. Keep rejected objects out of the actionable output arrays.
+- **Alternatives rejected and why:** Silently dropping invalid model output hides uncertainty. Emitting rejected claims as recommendations would weaken citation guarantees.
+- **Consequences:** The plan remains conservative while its report shows which model claims failed source/shape validation.

@@ -88,6 +88,18 @@ def test_agent_cost_cap_fails_closed_when_provider_prices_are_unknown(tmp_path):
     assert provider.calls == []
 
 
+def test_agent_reports_terms_and_citations_rejected_by_validation(tmp_path):
+    response = final_json(
+        terms=[{"kind": "unit_value_usd", "value": 10, "unit": "USD", "source_id": "invented", "source_text": "$10"}],
+        creative_recommendations=[{"ad_variant_id": "ad_1", "source_ids": ["invented"]}],
+        comparisons=[{"finding": "Lift", "source_ids": ["invented"]}],
+    )
+    provider = ScriptedProvider([ModelReply(text=response)])
+    result = CampaignAgent(FakeToolset(), provider, trace_dir=tmp_path).run()
+    assert len(result.rejected_terms) == 1
+    assert result.rejected_creative and result.rejected_comparisons
+
+
 def test_model_judge_requires_typed_boolean_verdicts(tmp_path):
     from fairshare.evaluator import _judge_case
 
