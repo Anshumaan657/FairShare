@@ -50,6 +50,30 @@ def test_unpriced_remaining_capacity_is_flagged_without_zeroing_placement():
     assert any("no validated price conversion" in ref["detail"] for ref in result["evidence_refs_json"])
 
 
+def test_explicit_reason_unit_price_converts_remaining_capacity_to_a_dollar_ceiling():
+    from copy import deepcopy
+
+    evidence = {
+        "request": {"case_id": "case_x", "campaign_id": "campaign_x", "question": "Fund if evidence passes.",
+                    "as_of": "2026-06-05", "decision_deadline": "2026-06-10", "budget_usd": "50",
+                    "objective": "cost_per_outcome", "success_event": "purchase", "outcome_value_usd": "",
+                    "incentive_cost_usd": "", "secondary_metric": "return_rate", "secondary_operator": "<=", "secondary_limit_pct": "8"},
+        "brief": None,
+        "scopes": [{"scope_id": "scope_x", "eligible": 1, "max_spend_usd": 100}],
+        "deliveries": [{"delivery_id": "delivery_x", "scope_id": "scope_x", "ad_id": "ad_x", "delivery_date": "2026-06-01", "spend_usd": 10}],
+        "outcome_reports": [{"report_id": "out_x", "delivery_id": "delivery_x", "event": "purchase", "stage": "outcome", "count": 2, "reported_on": "2026-06-03", "settles_on": None, "measurement_definition": "one purchase"}],
+        "secondary_reports": [{"report_id": "secondary_x", "delivery_id": "delivery_x", "metric": "return_rate", "numerator": 1, "denominator": 50, "window_days": 1, "reported_on": "2026-06-03", "settles_on": None}],
+        "ad_limits": [{"limit_id": "limit_x", "ad_id": "ad_x", "scope_id": "scope_x", "max_spend_usd": None, "remaining_capacity": 2, "effective_on": "2026-06-01", "reported_on": "2026-06-01", "available_as_of": True, "reported_by_cutoff": True, "effective_by_cutoff": True, "reason": "Two units remain at $5 per unit."}],
+        "ads": [{"ad_id": "ad_x"}], "ab_tests": [], "video_segments": [],
+    }
+    term = {"kind": "price_usd", "value": "5", "unit": "USD", "source_id": "limit_x",
+            "source_text": "$5 per unit", "ad_id": "ad_x", "scope_id": "scope_x"}
+    result = create_plan(deepcopy(evidence), [term], None)
+    assert result["allocations_json"][0]["allocation_usd"] == 10.0
+    assert result["unallocated_budget_usd"] == "40.00"
+    assert not any("remaining_capacity" in warning for warning in result["_warnings"])
+
+
 def test_linked_exclusion_term_removes_only_its_placement_and_cites_the_source():
     evidence = {
         "request": {"case_id": "case_x", "campaign_id": "campaign_x", "question": "Do not fund ad_x in scope_x.",
