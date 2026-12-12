@@ -193,7 +193,7 @@ def main() -> None:
     if not args.no_model and args.max_case_cost_usd is None:
         parser.error("paid model runs require --max-case-cost-usd")
     full_run = not args.samples and not case_ids and (args.limit is None or args.limit >= 500)
-    if full_run and not args.confirm_full_run:
+    if (full_run or (case_ids is not None and len(case_ids) >= 500)) and not args.confirm_full_run:
         parser.error("full scored run requires --confirm-full-run after its cost review")
     provider = None if args.no_model else OpenAICompatibleProvider.from_env(args.repo_root.resolve() / ".env")
     if provider is not None and (provider.input_cost_per_million_usd is None or provider.output_cost_per_million_usd is None):

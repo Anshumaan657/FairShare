@@ -27,6 +27,10 @@ def _validate_run(root: Path, trace_dir: Path, *, expected_requests: int = 500) 
     ids = [row.get("case_id", "") for row in rows]
     if len(rows) != expected_requests or len(set(ids)) != expected_requests:
         raise ValueError(f"output.csv must contain {expected_requests} unique request rows")
+    with (root / "dataset" / "marketing_requests.csv").open(newline="", encoding="utf-8") as handle:
+        expected_ids = {row["case_id"] for row in csv.DictReader(handle)}
+    if len(expected_ids) != expected_requests or set(ids) != expected_ids:
+        raise ValueError("output.csv case IDs must match the scored request CSV exactly")
 
     evaluation_path = root / "code" / "evaluation" / "evaluation.md"
     evaluation = evaluation_path.read_text(encoding="utf-8")
@@ -35,6 +39,9 @@ def _validate_run(root: Path, trace_dir: Path, *, expected_requests: int = 500) 
     verdict_lines = [line for line in evaluation.splitlines() if line.startswith("- `") and "LLM judge judged" in line]
     if len(verdict_lines) != expected_requests:
         raise ValueError(f"evaluation.md must contain {expected_requests} completed per-case LLM-judge verdicts")
+    verdict_ids = [line.split("`", 2)[1] for line in verdict_lines]
+    if set(verdict_ids) != expected_ids or len(set(verdict_ids)) != expected_requests:
+        raise ValueError("evaluation.md verdict IDs must match the scored request IDs exactly")
     usage = (root / "code" / "evaluation" / "usage_report.md").read_text(encoding="utf-8")
     if "Total tokens:" not in usage or "Estimated total cost" not in usage:
         raise ValueError("usage_report.md is incomplete")

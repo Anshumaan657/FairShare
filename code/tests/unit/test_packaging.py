@@ -16,7 +16,9 @@ def test_packager_checks_run_artifacts_and_excludes_local_secrets(tmp_path):
     (code / ".cache").mkdir()
     (code / ".cache" / "temporary.bin").write_bytes(b"cache")
     (traces / "case_x.jsonl").write_text('{"event":"case_start"}\n', encoding="utf-8")
-    (tmp_path / "dataset").mkdir()
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    (dataset / "marketing_requests.csv").write_text("case_id\ncase_x\n", encoding="utf-8")
     (tmp_path / "code.zip").write_bytes(b"previous archive")
     with (tmp_path / "output.csv").open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=OUTPUT_FIELDS)
