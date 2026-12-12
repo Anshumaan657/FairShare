@@ -1,0 +1,33 @@
+from fairshare.terms import validate_question_terms
+
+
+def test_question_term_requires_exact_source_and_typed_value():
+    sources = {"case_1": "Run a test for $25 by 2026-06-10."}
+    valid = validate_question_terms([{
+        "kind": "test_price_usd", "value": "25", "unit": "USD",
+        "source_id": "case_1", "source_text": "$25",
+    }], sources=sources, known_ad_ids={"ad_1"}, known_scope_ids={"scope_1"},
+        as_of="2026-06-05", decision_deadline="2026-06-12")
+    assert valid["valid"][0]["value"] == "25"
+    assert valid["rejected"] == []
+
+    rejected = validate_question_terms([{
+        "kind": "test_price_usd", "value": "25", "unit": "EUR",
+        "source_id": "case_1", "source_text": "$250",
+    }], sources=sources, known_ad_ids={"ad_1"}, known_scope_ids={"scope_1"},
+        as_of="2026-06-05", decision_deadline="2026-06-12")
+    assert rejected["valid"] == []
+    assert "exact substring" in rejected["rejected"][0]["reason"]
+    assert "USD" in rejected["rejected"][0]["reason"]
+
+
+def test_terms_reject_unknown_ids_invalid_dates_and_untrusted_shapes():
+    result = validate_question_terms([
+        {"kind": "capacity_units", "value": True, "source_id": "case_1", "source_text": "x"},
+        {"kind": "creative_restriction", "value": "Do this", "source_id": "case_1", "source_text": "x", "ad_id": ["ad_1"]},
+        {"kind": "deadline", "value": "2026-07-01", "source_id": "case_1", "source_text": "x"},
+        "not an object",
+    ], sources={"case_1": "x"}, known_ad_ids={"ad_1"}, known_scope_ids=set(),
+        as_of="2026-06-05", decision_deadline="2026-06-12")
+    assert not result["valid"]
+    assert len(result["rejected"]) == 4
