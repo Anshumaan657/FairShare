@@ -1,8 +1,10 @@
 from pathlib import Path
+import json
 
 from fairshare.evaluator import _deterministic_check, evaluate_run
 from fairshare.planning import create_plan
 from fairshare.store import EvidenceStore
+from fairshare.provider import DailyQuotaExceeded, ScriptedProvider
 from main import _write_output
 
 
@@ -47,3 +49,22 @@ def test_evaluator_can_report_a_targeted_scored_pilot_without_full_run_noise(tmp
     report = (tmp_path / "evaluation" / "evaluation.md").read_text()
     assert "`case_36`" in report
     assert "Missing: 0; extra: 0; duplicate: 0" in report
+
+
+def test_judge_quota_exhaustion_leaves_later_cases_unjudged(tmp_path):
+    store = EvidenceStore(ROOT)
+    selected = ["case_36", "case_37"]
+    rows = [create_plan(store.get_case_evidence(case_id), [], None) for case_id in selected]
+    output = tmp_path / "output.csv"
+    _write_output(output, rows)
+    class QuotaJudge(ScriptedProvider):
+        def complete(self, *args, **kwargs):
+            raise DailyQuotaExceeded("daily quota exhausted")
+    provider = QuotaJudge([])
+    result = evaluate_run(ROOT, output, trace_dir=tmp_path / "traces", evaluation_dir=tmp_path / "evaluation",
+                          use_llm_judge=True, provider=provider, judge_cost_cap_usd=0, case_ids=selected)
+    assert [item["llm_judge"]["status"] for item in result["verdicts"]] == ["daily_quota_exhausted", "not_run_due_to_quota"]
+    report = (tmp_path / "evaluation" / "evaluation.md").read_text()
+    assert "LLM judge daily_quota_exhausted" in report
+    assert "LLM judge not_run_due_to_quota" in report
+    assert len(provider.calls) == 0

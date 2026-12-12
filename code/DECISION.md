@@ -105,3 +105,91 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** If the selected applicable record says `remaining_capacity = 0`, set its spend ceiling to $0 because no positive unit capacity remains. For positive unit counts, require a cited price/conversion; otherwise warn and do not infer a dollar cap.
 - **Alternatives rejected and why:** Treating every unknown capacity as $0 would suppress supported spend; ignoring an explicit zero would allocate against exhausted inventory.
 - **Consequences:** The zero case is the only unit count that binds without a price conversion, and both zero and positive unknown capacities remain visible in evidence warnings.
+
+## 2026-12-12T22:XX:XX+05:30 — Gemini free-tier provider, quota safety, and compatibility
+
+- **Status:** Proposed
+- **Context:** The user set a strict $0 budget, requires no billing or paid-model calls, selected `gemini-3.5-flash-lite` through Google's OpenAI-compatible endpoint, and requires live model availability checks, image/tool/JSON compatibility, signature preservation, quota throttling and recovery, per-case usage, and a feasibility estimate. The user's key is local in ignored root `.env` and must never enter logs, traces, or commits.
+- **Decision:** Use the exact endpoint `https://generativelanguage.googleapis.com/v1beta/openai/`, model `gemini-3.5-flash-lite`, and zero input/output token cost. Enforce an explicit verified-free model allowlist and the exact Gemini host/path; do not add billing or automatic paid fallback. Preserve complete raw assistant messages and `extra_content.google.thought_signature` verbatim in conversation history. Add optional RPM/TPM/RPD settings from environment with no guessed quota defaults; count model calls, retry attempts, and judge calls in persistent local usage state. Retry transient 429s with bounded exponential backoff/Retry-After, while daily-quota exhaustion checkpoints and stops the batch. Give each case its precomputed source evidence at the first prompt and retain local creative-inspection cache. Record per-case no-model reasons and a measured-token projection for 500 agent plus judge runs.
+- **Alternatives rejected and why:** A native Gemini SDK rewrite adds more migration surface than needed for the existing OpenAI-compatible transport. Hardcoding quota values would misrepresent project-specific dynamic limits. Falling back automatically to a different model could cross quota/signature/model behavior boundaries and conceal an exhausted model. Billing-enabled paths violate the explicit $0 limit.
+- **Consequences:** The model transport remains replaceable and testable; actual live model IDs must come from the key's list endpoint and selected model docs. Unknown RPM/TPM/RPD values remain visibly unknown until configured from AI Studio. Local cache/checkpoint/usage state contains no provider key.
+
+## 2026-12-12T22:12:04+05:30 — Correct timestamp on Gemini provider decision
+
+- **Status:** Accepted
+- **Context:** The preceding entry was appended with a timestamp placeholder because the clock output had not yet been read. DECISION.md is append-only, so the original text is retained for audit.
+- **Decision:** Record the actual session timestamp here and treat the preceding Gemini free-tier decision as made at this timestamp.
+- **Alternatives rejected and why:** Editing or removing the prior entry would violate the append-only decision record.
+- **Consequences:** The original entry remains visibly marked with its placeholder; this correction supplies the real timestamp without rewriting history.
+
+## 2026-12-12T22:20:00+05:30 — Confirm Gemini free-tier compatibility and quota controls
+
+- **Status:** Accepted
+- **Context:** The live Google docs identify `gemini-3.5-flash-lite` as stable, with image/video/audio/PDF inputs, function calling, and free-tier input/output. Google's OpenAI-compatible docs confirm the endpoint and chat completions; its rate-limit docs say RPM/TPM/RPD vary by project and RPD resets at midnight Pacific. The API key's `/models` endpoint returned 70 models, including the selected model.
+- **Decision:** Configure this single model only, with zero token rates and no fallback. Keep exact quota values as optional environment settings. Use certifi CA roots with normal TLS verification; preserve raw assistant messages for tool round-trips; bound local request throttling and 429 retries; write pilot usage and resume state without credentials.
+- **Alternatives rejected and why:** Guessing quota defaults would falsely imply project limits. A dynamic fallback list risks selecting a model with different free-tier access or billing. Disabling certificate checks to bypass a local CA issue would remove transport authentication.
+- **Consequences:** Documentation and configuration distinguish verified model capability from project-specific quota and availability. The remaining exact RPM/TPM/RPD values are unknown until read from the AI Studio dashboard.
+
+## 2026-12-12T22:18:07+05:30 — Correct compatibility decision timestamp
+
+- **Status:** Accepted
+- **Context:** The prior entry's timestamp was entered as a rounded estimate before checking the session clock. This decision record is append-only.
+- **Decision:** Use this exact session timestamp for the compatibility decision immediately above.
+- **Alternatives rejected and why:** Rewriting the previous entry would violate the append-only record.
+- **Consequences:** Both entries remain in the record; this entry records the verified timestamp.
+
+## 2026-12-12T22:25:30+05:30 — Live Gemini compatibility smoke path
+
+- **Status:** Accepted
+- **Context:** Unit tests can verify request construction and raw-message retention, but only a live free-tier request can validate this key's image/tool/JSON path and signature round-trip.
+- **Decision:** Add an explicit standalone smoke command that sends one local image to the verified free model, offers one harmless test function, preserves the returned assistant message into a second turn, and parses the real JSON response. Store request/response/token records without headers or credentials in an ignored trace directory.
+- **Alternatives rejected and why:** Treating mocked compatibility tests as proof of live endpoint behavior would overstate validation. Logging the authorization header or encoded image would expose secrets or inflate traces unnecessarily.
+- **Consequences:** A two-request $0 test checks live capability and reports actual tokens before the case pilots; it remains separate from agent-run projection.
+
+## 2026-12-12T22:27:59+05:30 — Accept a single fenced JSON response
+
+- **Status:** Accepted
+- **Context:** The live free-tier smoke returned a valid JSON object wrapped in one Markdown JSON fence; strict parsing rejected the otherwise usable response.
+- **Decision:** Normalize only one whole-response ```json or ``` fence before JSON decoding. Continue rejecting surrounding prose, multiple objects, non-object output, and model-authored allocation fields.
+- **Alternatives rejected and why:** Loose substring extraction could accept hidden prose or multiple conflicting objects. Requiring bare JSON failed on a common formatting variation observed live.
+- **Consequences:** The response remains bounded and schema-checked, while ordinary fenced JSON can pass the existing typed validation.
+
+## 2026-12-12T22:31:57+05:30 — Select pilot cases from request evidence needs
+
+- **Status:** Accepted
+- **Context:** Pilot coverage must include four requests with explicit test-slot requirements and varied objectives, without hardcoded case IDs. Usage must count agent and judge work per case and project a 500-case total from measurements.
+- **Decision:** Select cases by question-text indicators for test slots and evidence-intensive creative/comparison judgement, spread objectives and campaigns when available, and persist the selected IDs as a generated local artifact. Keep two- and ten-case stages independently runnable; report real per-case requests/tokens/retries and model-usage projections.
+- **Alternatives rejected and why:** Fixed case IDs would overfit a test set and become stale if the corpus changes. Selecting only the first ten requests would not guarantee slot and objective coverage. Estimating from configured prices alone would not measure actual quota use.
+- **Consequences:** The pilot case list is reproducible from current requests, includes at least four validated slot-language cases, and creates no model output or verdict until a real call completes.
+
+## 2026-12-12T22:38:25+05:30 — Respect explicitly fixed booking alternatives
+
+- **Status:** Accepted
+- **Context:** The first live pilot exposed a request with fixed, non-proratable booking bundles and projected outcomes. Historical efficiency allocation mixed those alternatives and could violate the request's combined projected secondary limit.
+- **Decision:** Let the model extract each explicit fixed booking option as a source-quoted structured term. Python validates exact source, known ad/scope and market, cited dollar/count values, current caps, budget, and combined secondary numerator/denominator; it then ranks and selects a whole passing option under the stated objective. Record projected metrics distinctly and have the evaluator recompute the option from validated trace terms.
+- **Alternatives rejected and why:** Regex parsing of arbitrary option prose is fragile. Directly accepting model allocations would bypass cap and secondary-limit enforcement. Reusing historical metrics would ignore fixed projected counts.
+- **Consequences:** The new path is generic for clearly stated fixed options, preserves deterministic enforcement, and leaves ambiguous/unvalidated options unfunded with a warning.
+
+## 2026-12-12T22:52:47+05:30 — Fail closed on unvalidated fixed alternatives
+
+- **Status:** Accepted
+- **Context:** The live retry extracted fixed options but cited a campaign brief instead of the request, so the source validator rejected all three; the planner then fell back to historical allocation and violated the user's fixed-choice instruction.
+- **Decision:** Require fixed request alternatives to cite the request ID and exact request text. If the request explicitly says alternatives are fixed and non-proratable but no option validates, suppress historical fallback and leave the budget unallocated with a visible reason.
+- **Alternatives rejected and why:** Falling back to historical candidates can manufacture a prorated mix the request forbids. Trusting option terms cited from a different source can detach option values from the request under evaluation.
+- **Consequences:** Uncertain fixed-option extraction is conservative and reviewable; valid whole-option plans still use deterministic cap and combined-secondary checks.
+
+## 2026-12-12T23:00:44+05:30 — Validate and compute test-slot feasibility
+
+- **Status:** Accepted
+- **Context:** The measured two-case Gemini pilot passed the fixed booking check but the judge found a request that required selecting the largest feasible A/B inventory slot by a settlement deadline. Existing extracted terms and output did not model slot arm capacity, delivery time, review time, or separate test expense.
+- **Decision:** Add a structured `test_slot_option` extracted only from exact request or currently applicable ad-limit reason text, with record IDs, ad/scope linkage, quoted numeric and date evidence, USD price, arm minimum/capacity/rate, start date, and review days. Python will validate the cited source and recompute sample capacity, full delivery and review dates, request deadline, and remaining total budget after rollout. Among feasible options choose the largest sample, then smallest cost; report each option's checks in `comparisons_json`. Test expense is reported separately and does not reduce rollout leftover. If no option validates, say the test could not be verified and do not fabricate a selection.
+- **Alternatives rejected and why:** Free-form model claims cannot prove inventory/date arithmetic. Treating test expense as rollout spend breaks the existing output contract. Guessing missing slot terms creates unsupported recommendations.
+- **Consequences:** The evaluator can recompute slot feasibility from traced source-validated terms; requests with unavailable inventory detail remain explicit and conservative.
+
+## 2026-12-12T23:14:19+05:30 — Repair rejected slot citations within the turn budget
+
+- **Status:** Accepted
+- **Context:** The model sometimes quoted an option sentence but omitted shared start/review terms, or used an ellipsis that failed exact-source validation. Simply dropping the option left a required test unplanned even though current source evidence was present. The agent already has a strict six-turn ceiling.
+- **Decision:** Permit one repair turn for rejected `test_slot_option` terms, including validator reasons and current applicable ad-limit source text. Require exact contiguous quotes without omissions; validate shared timing values against the full cited record. Preserve the existing turn/tool bounds and trace the repair attempt. Deterministic code still calculates feasibility and final explanation.
+- **Alternatives rejected and why:** Treating an invalid quote as valid weakens evidence guarantees. Inferring slot details from prose in Python would create a brittle parser. Unbounded retries could exceed the free quota and turn limit.
+- **Consequences:** A source-backed option can be repaired once without relaxing validation; unresolved or repeated failures remain unplanned and visible.

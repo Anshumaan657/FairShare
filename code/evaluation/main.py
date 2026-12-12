@@ -45,7 +45,7 @@ def main() -> None:
         parser.error("500-case LLM judging requires --confirm-full-run after cost review")
     provider = OpenAICompatibleProvider.from_env(root / ".env") if args.llm_judge else None
     if provider is not None and (provider.input_cost_per_million_usd is None or provider.output_cost_per_million_usd is None):
-        parser.error("LLM judge runs require configured FAIRSHARE input/output token prices")
+        parser.error("LLM judge runs require FAIRSHARE input/output token prices; set both to 0 for the verified free tier")
     result = evaluate_run(root, output, use_llm_judge=args.llm_judge, provider=provider,
                           judge_cost_cap_usd=args.judge_case_cost_cap_usd, trace_dir=args.trace_dir,
                           evaluation_dir=args.evaluation_dir, case_ids=case_ids)
