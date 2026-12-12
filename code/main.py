@@ -19,6 +19,7 @@ from fairshare.scorer import OUTPUT_FIELDS
 from fairshare.store import EvidenceStore
 from fairshare.tools import CaseToolset
 from fairshare.tracing import TraceWriter, usage_from_trace
+from evaluation.pilot_selection import request_complexity
 
 
 def _json(value: Any) -> str:
@@ -112,6 +113,8 @@ def run_requests(
         requests = requests[:max(0, limit)]
     if case_ids and limit is not None:
         raise ValueError("Select either case_ids or limit, not both")
+    if not samples and len(requests) >= 500:
+        requests.sort(key=lambda row: (-request_complexity(row)[0], -request_complexity(row)[1], request_complexity(row)[2]))
     model_id = (f"{getattr(provider, 'provider_name', 'provider')}/{getattr(provider, 'model', 'unknown')}@{getattr(provider, 'base_url', '')}"
                 if provider else "no-model")
     rows: list[dict[str, Any]] = []
@@ -211,6 +214,13 @@ def main() -> None:
     provider = None if args.no_model else OpenAICompatibleProvider.from_env(args.repo_root.resolve() / ".env")
     if provider is not None and (provider.input_cost_per_million_usd is None or provider.output_cost_per_million_usd is None):
         parser.error("model runs require FAIRSHARE_INPUT_COST_PER_MILLION_USD and FAIRSHARE_OUTPUT_COST_PER_MILLION_USD; use 0 for verified free-tier Gemini")
+    if full_run and provider is not None:
+        from fairshare.freeze import assert_manifest
+        identity = f"{getattr(provider, 'provider_name', 'provider')}/{getattr(provider, 'model', 'unknown')}@{getattr(provider, 'base_url', '')}"
+        try:
+            assert_manifest(args.repo_root.resolve() / "code" / ".cache" / "fairshare-freeze.json", identity)
+        except ValueError as exc:
+            parser.error(str(exc))
     result = run_requests(args.repo_root, provider=provider, samples=args.samples, limit=args.limit,
                           output_path=args.output, trace_dir=args.trace_dir, checkpoint_dir=args.checkpoint_dir,
                           resume=not args.no_resume, max_case_cost_usd=args.max_case_cost_usd, case_ids=case_ids)

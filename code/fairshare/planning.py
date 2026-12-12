@@ -6,15 +6,121 @@ import re
 from datetime import date, timedelta
 from math import ceil
 from collections import defaultdict
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN
 from typing import Any
 
-from .allocator import Allocation, AllocationResult, Candidate, allocate, meets_limit, money
+from .allocator import Allocation, AllocationResult, Candidate, _rank_key, allocate, meets_limit, money
 from .metrics import aggregate_metrics
+from .terms import requires_test_budget_requirement
 
 
 NONCURRENT_REASON = re.compile(r"\b(superseded|replaced|rescinded|cancelled|canceled|expired|future window|next window|not current|no longer applies)\b", re.I)
 UNTIL_DATE = re.compile(r"\b(?:until|through|expires? on)\s+(\d{4}-\d{2}-\d{2})\b", re.I)
+
+
+def _ad_mentions(sentence: str, candidates: list[Candidate]) -> set[str]:
+    mentions = set()
+    for candidate in candidates:
+        variants = {candidate.ad_id, candidate.ad_id.replace("_", " "), candidate.ad_id.replace("_", "-")}
+        if any(re.search(rf"(?<![\w]){re.escape(variant)}(?![\w])", sentence, re.I) for variant in variants):
+            mentions.add(candidate.ad_id)
+    return mentions
+
+
+def _primary_metric_claim_conflicts(rationale: str, candidates: list[Candidate], objective: str,
+                                   allocations: list[dict[str, Any]] | None = None) -> bool:
+    """Catch explicit, ad-specific primary-metric comparisons that oppose allocator ranking."""
+    objective_terms = {
+        "net_value": re.compile(r"\b(net\s+value|net\s+contribution|contribution)\b", re.I),
+        "cost_per_outcome": re.compile(r"\b(cost\s+per\s+(?:outcome|conversion)|cost)\b", re.I),
+        "max_confirmed_outcomes": re.compile(r"\b(outcomes?|conversions?|downloads?|orders?)\b", re.I),
+    }
+    high_is_good = objective in {"net_value", "max_confirmed_outcomes"}
+    favorable = (re.compile(r"\b(stronger|higher|greater|better|more|best|highest|most)\b", re.I)
+                 if high_is_good else re.compile(r"\b(lower|less|better|best|lowest|least)\b", re.I))
+    unfavorable = (re.compile(r"\b(weaker|lower|less|worse|smallest|least)\b", re.I)
+                   if high_is_good else re.compile(r"\b(higher|more|worse|worst|highest|most)\b", re.I))
+    metric = objective_terms.get(objective)
+    if not metric:
+        return False
+
+    best_by_scope: dict[str, str] = {}
+    best_rank_by_scope: dict[str, tuple[Any, ...]] = {}
+    for candidate in candidates:
+        rank = _rank_key(candidate, objective)
+        if rank is not None and (candidate.scope_id not in best_rank_by_scope or rank < best_rank_by_scope[candidate.scope_id]):
+            best_by_scope[candidate.scope_id] = candidate.ad_id
+            best_rank_by_scope[candidate.scope_id] = rank
+
+    for sentence in re.split(r"(?<=[.!?])\s+", rationale):
+        mentioned = _ad_mentions(sentence, candidates)
+        if len(mentioned) != 1:
+            continue
+        ad_id = next(iter(mentioned))
+        if re.search(r"\b(?:selected|funded|chosen|allocated)\b", sentence, re.I):
+            funded_ads = {str(row.get("ad_variant_id")) for row in (allocations or [])}
+            selected_negated = bool(re.search(r"\b(?:not|never)\s+(?:selected|funded|chosen|allocated)\b", sentence, re.I))
+            claims_selected = not selected_negated
+            if claims_selected != (ad_id in funded_ads):
+                return True
+        if not metric.search(sentence):
+            continue
+        if objective == "net_value":
+            sign_words = re.search(r"\b(positive|negative)\b", sentence, re.I)
+            if sign_words:
+                expected_positive = next((row.net_contribution_per_dollar > 0
+                                          for row in candidates if row.ad_id == ad_id and row.net_contribution_per_dollar is not None), None)
+                claims_positive = sign_words.group(1).lower() == "positive"
+                if expected_positive is not None and claims_positive != expected_positive:
+                    return True
+        positive_claim, negative_claim = bool(favorable.search(sentence)), bool(unfavorable.search(sentence))
+        if positive_claim == negative_claim:
+            continue
+        scopes = {row.scope_id for row in candidates if row.ad_id == ad_id and row.scope_id in best_by_scope}
+        if positive_claim and scopes and all(best_by_scope[scope_id] != ad_id for scope_id in scopes):
+            return True
+        if negative_claim and any(best_by_scope[scope_id] == ad_id for scope_id in scopes):
+            return True
+    return False
+
+
+def _computed_primary_metric_rationale(request: dict[str, Any], allocations: list[dict[str, Any]],
+                                       candidates: list[Candidate], leftover: Decimal) -> str:
+    candidate_by_pair = {(row.ad_id, row.scope_id): row for row in candidates}
+    statements = []
+    for allocation in allocations:
+        ad_id = allocation["ad_variant_id"]
+        scope_id = allocation["scope"]["scope_id"]
+        candidate = candidate_by_pair.get((ad_id, scope_id))
+        spend = Decimal(str(allocation["allocation_usd"]))
+        if candidate is None:
+            statements.append(f"Fund {ad_id} in {scope_id} for ${spend:.2f} under the supported {request['objective']} ranking.")
+            continue
+        secondary = (f" Its {request['secondary_metric']} is {Decimal(str(candidate.secondary_value)):.2f}%, "
+                     f"within the {request['secondary_limit_pct']}% limit."
+                     if candidate.secondary_value is not None else "")
+        if request["objective"] == "net_value" and candidate.net_contribution_per_dollar is not None:
+            primary = f"estimated net contribution is ${(candidate.net_contribution_per_dollar * spend):.2f}"
+        elif request["objective"] == "cost_per_outcome":
+            rate = (money(candidate.block_usd) / Decimal(candidate.projected_outcomes)
+                    if candidate.block_usd is not None and candidate.projected_outcomes
+                    else candidate.cost_per_outcome)
+            primary = f"estimated cost per outcome is ${rate:.2f}" if rate is not None else "ranks best on supported cost evidence"
+        else:
+            if candidate.block_usd is not None:
+                outcomes = candidate.projected_outcomes
+            else:
+                history_spend = money(candidate.spend_usd)
+                outcomes = (int((Decimal(candidate.qualifying_outcomes) * spend / history_spend).to_integral_value(rounding=ROUND_DOWN))
+                            if candidate.qualifying_outcomes is not None and history_spend else None)
+            primary = f"projects {outcomes} qualifying outcomes" if outcomes is not None else "ranks best on supported outcome evidence"
+        statements.append(f"Fund {ad_id} in {scope_id} for ${spend:.2f}: {primary}.{secondary}")
+    if not statements:
+        return (f"No allocation is supported by the available evidence, objective, limits, and caps; "
+                f"keep ${money(request['budget_usd']):.2f} unallocated.")
+    if leftover > 0:
+        statements.append(f"Keep ${leftover:.2f} unallocated where the evidenced limits do not support more spend.")
+    return " ".join(statements)
 
 
 def select_applicable_limit(rows: list[dict[str, Any]], *, as_of: str) -> tuple[dict[str, Any] | None, list[str]]:
@@ -49,6 +155,10 @@ def _term_for(terms: list[dict[str, Any]], *, kind: str, source_id: str, ad_id: 
     matches = [term for term in terms if term.get("kind") == kind and term.get("source_id") == source_id
                and term.get("ad_id") in (None, ad_id) and term.get("scope_id") in (None, scope_id)]
     return matches[0] if len(matches) == 1 else None
+
+
+def _single_reservation(terms: list[dict[str, Any]]) -> bool:
+    return any(term.get("kind") == "single_reservation_only" and term.get("value") is True for term in terms)
 
 
 def _allocate_fixed_options(options: list[dict[str, Any]], request: dict[str, Any],
@@ -176,6 +286,25 @@ def _evaluate_test_slots(terms: list[dict[str, Any]], request: dict[str, Any],
     rows: list[dict[str, Any]] = []
     warnings: list[str] = []
     feasible: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    budget_terms = [term for term in terms if term.get("kind") == "test_budget_requirement"]
+    for term in budget_terms:
+        value = term["value"]
+        per_arm = Decimal(str(value["media_per_arm_usd"]))
+        setup_fee = Decimal(str(value["setup_fee_usd"]))
+        minimum = per_arm * 2 + setup_fee
+        affordable = minimum <= remaining_budget
+        row = {"kind": "test_budget_feasibility", "minimum_required_usd": f"{minimum:.2f}",
+               "remaining_budget_usd": f"{remaining_budget:.2f}", "media_per_arm_usd": f"{per_arm:.2f}",
+               "setup_fee_usd": f"{setup_fee:.2f}", "shortfall_usd": f"{max(Decimal('0'), minimum - remaining_budget):.2f}",
+               "source_ids": [term["source_id"]], "feasible": affordable, "selected": False}
+        rows.append(row)
+        if not affordable:
+            warnings.append(f"Minimum test requirement is ${minimum:.2f}, above the ${remaining_budget:.2f} rollout remainder; test is not funded.")
+    if requires_test_budget_requirement(str(request.get("question", ""))) and not budget_terms:
+        rows.append({"kind": "test_budget_feasibility", "feasible": False, "selected": False,
+                     "reason": "The request states a per-arm minimum or setup fee, but no source-validated test budget term was extracted.",
+                     "remaining_budget_usd": f"{remaining_budget:.2f}", "source_ids": [request["case_id"]]})
+        warnings.append("The request states a test budget minimum, but no source-validated test_budget_requirement is available; test feasibility is unverified.")
     deadline = date.fromisoformat(request["decision_deadline"])
     for term in options:
         value = term["value"]
@@ -215,8 +344,8 @@ def _evaluate_test_slots(terms: list[dict[str, Any]], request: dict[str, Any],
     elif rows:
         for row in rows:
             row["selected"] = False
-    requested = bool(re.search(r"\b(?:test slot|slot quote|approved slot|test inventory|trial slot)\b", str(request.get("question", "")), re.I))
-    if requested and not options:
+    requested = bool(re.search(r"\b(?:test slot|slot quote|approved slot|test inventory|trial slot|recommend (?:an? )?(?:a/b )?test|design (?:an? )?(?:a/b )?test|assess (?:an? )?(?:a/b )?test)\b", str(request.get("question", "")), re.I))
+    if requested and not options and not budget_terms:
         warnings.append("The request asks for test-slot feasibility, but no current source-validated priced slot option was extracted; no test is scheduled.")
         rows.append({"kind": "test_slot_feasibility", "feasible": False, "selected": False,
                      "reason": "No source-validated slot terms were available."})
@@ -255,7 +384,12 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
         ids = {item["delivery_id"] for item in deliveries}
         outcomes = [row for row in evidence["outcome_reports"] if row["delivery_id"] in ids]
         secondary = [row for row in evidence["secondary_reports"] if row["delivery_id"] in ids]
+        limit, limit_warnings = select_applicable_limit(all_limits[(ad_id, scope_id)], as_of=request["as_of"])
+        warnings.extend(f"{ad_id}@{scope_id}: {warning}" for warning in limit_warnings)
+        limit_id = limit.get("limit_id") if limit else None
         unit_value_term = _term_for(valid_terms, kind="unit_value_usd", source_id=request["case_id"], ad_id=ad_id, scope_id=scope_id)
+        if unit_value_term is None and limit_id:
+            unit_value_term = _term_for(valid_terms, kind="unit_value_usd", source_id=limit_id, ad_id=ad_id, scope_id=scope_id)
         incentive_term = _term_for(valid_terms, kind="incentive_cost_usd", source_id=request["case_id"], ad_id=ad_id, scope_id=scope_id)
         outcome_value = request.get("outcome_value_usd") or (unit_value_term["value"] if unit_value_term else None)
         incentive_cost = request.get("incentive_cost_usd") or (incentive_term["value"] if incentive_term else 0)
@@ -276,10 +410,7 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
         for warning in aggregate.warnings:
             warnings.append(f"{ad_id}@{scope_id}: {warning}")
 
-        limit, limit_warnings = select_applicable_limit(all_limits[(ad_id, scope_id)], as_of=request["as_of"])
-        warnings.extend(f"{ad_id}@{scope_id}: {warning}" for warning in limit_warnings)
         ad_cap = limit.get("max_spend_usd") if limit else None
-        limit_id = limit.get("limit_id") if limit else None
         capacity = limit.get("remaining_capacity") if limit else None
         capacity_spend = None
         if limit and limit_id:
@@ -299,6 +430,17 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
         terms = valid_terms
         block_term = (_term_for(terms, kind="block_price_usd", source_id=limit_id, ad_id=ad_id, scope_id=scope_id) if limit_id else None)
         block_term = block_term or _term_for(terms, kind="block_price_usd", source_id=request["case_id"], ad_id=ad_id, scope_id=scope_id)
+        single_reservation = _single_reservation(terms)
+        reason = str(limit.get("reason") or "") if limit else ""
+        indivisible = bool(re.search(r"\b(?:indivisible|no partial placement|reservation only|full block|full booking|full \$[0-9,.]+ booking)\b", reason, re.I))
+        block_usd = block_term["value"] if block_term else None
+        if single_reservation and limit_id and ad_cap is not None and block_usd is None and request.get("budget_usd") and re.search(r"\bfull[- ]budget alternatives?\b", request.get("question", ""), re.I):
+            block_usd = request["budget_usd"]
+        if single_reservation and indivisible and block_usd is None and ad_cap is not None:
+            block_usd = ad_cap
+        if single_reservation and block_usd is None:
+            warnings.append(f"{ad_id}@{scope_id}: excluded from single-reservation ranking because no current signed complete-block amount supports it.")
+            continue
         max_blocks_term = (_term_for(terms, kind="max_blocks", source_id=limit_id, ad_id=ad_id, scope_id=scope_id) if limit_id else None)
         max_blocks_term = max_blocks_term or _term_for(terms, kind="max_blocks", source_id=request["case_id"], ad_id=ad_id, scope_id=scope_id)
         primary_status = aggregate.primary.status
@@ -315,8 +457,8 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
             evidence_ids=aggregate.evidence_ids + ((limit_id,) if limit_id else ()),
             ad_limit_id=limit_id, ad_cap_usd=ad_cap, capacity_units=capacity,
             capacity_spend_usd=capacity_spend,
-            block_usd=block_term["value"] if block_term else None,
-            max_blocks=max_blocks_term["value"] if max_blocks_term else None,
+            block_usd=block_usd,
+            max_blocks=1 if single_reservation else (max_blocks_term["value"] if max_blocks_term else None),
             unit_value_usd=outcome_value,
             incentive_cost_usd=incentive_cost,
         ))
@@ -340,6 +482,7 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
             objective=request["objective"], budget_usd=request["budget_usd"], candidates=candidates,
             scope_caps_usd={scope_id: scope.get("max_spend_usd") for scope_id, scope in scopes.items()
                             if int(scope.get("eligible") or 0) == 1},
+            max_options=1 if _single_reservation(valid_terms) else None,
         )
         selected_metrics = metrics_rows
     test_slots, test_warnings, selected_test = _evaluate_test_slots(valid_terms, request, scopes,
@@ -375,7 +518,8 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
         refs_json.extend({"source_id": request["case_id"], "detail": f"Decision warning: {warning}"}
                          for warning in sorted(set(warnings)))
 
-    rationale = getattr(agent_result, "rationale", "") if agent_result else ""
+    model_rationale = getattr(agent_result, "rationale", "") if agent_result else ""
+    rationale = model_rationale
     if fixed_options or fixed_required:
         if selected_fixed_option:
             projected = sum(item["qualifying_outcomes"] for item in selected_metrics)
@@ -389,11 +533,86 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
         rationale = (f"Funded {funded} evidence-supported placement(s) under the {request['objective']} objective and "
                      f"{request['secondary_metric']} limit. ${allocation.unallocated_budget_usd} remains unallocated "
                      "where current performance or applicable caps do not support additional spend.")
-    if warnings:
-        rationale = f"{rationale} Decision warnings: {' '.join(sorted(set(warnings)))}"
+    if _single_reservation(valid_terms):
+        selected = next((item for item in allocations), None)
+        projected = None
+        chosen_candidate = next((candidate for candidate in candidates if selected and candidate.ad_id == selected["ad_variant_id"]
+                                 and candidate.scope_id == selected["scope"]["scope_id"]), None)
+        if chosen_candidate:
+            projected = chosen_candidate.projected_outcomes
+        if selected:
+            amount = Decimal(str(selected["allocation_usd"]))
+            net = chosen_candidate.net_contribution_per_dollar * amount if chosen_candidate and chosen_candidate.net_contribution_per_dollar is not None else None
+            rationale = (f"Selected one complete reservation: {selected['ad_variant_id']} in {selected['scope']['scope_id']} for ${amount:.2f}"
+                         + (f", projecting {projected} qualifying outcomes from historical spend and outcomes" if projected is not None else "")
+                         + (f", with estimated net contribution ${net:.2f}" if net is not None else "")
+                         + f". ${allocation.unallocated_budget_usd:.2f} remains unallocated; no partial block or second reservation is funded.")
+        else:
+            rationale = f"No complete reservation passes the supported outcome, secondary-metric, price, and cap checks. ${allocation.unallocated_budget_usd:.2f} remains unallocated."
+        reservation_comparison = {"kind": "single_reservation_decision", "selected_ad_id": selected["ad_variant_id"] if selected else None,
+                                  "selected_scope_id": selected["scope"]["scope_id"] if selected else None,
+                                  "selected_amount_usd": selected["allocation_usd"] if selected else None,
+                                  "projected_outcomes": projected, "historical_metric_source_ids": list(chosen_candidate.evidence_ids) if chosen_candidate else [],
+                                  "remaining_budget_usd": f"{allocation.unallocated_budget_usd:.2f}",
+                                  "one_reservation_only": True}
+    else:
+        reservation_comparison = None
+    rationale_validation = None
+    if _primary_metric_claim_conflicts(model_rationale, candidates, request["objective"], allocations):
+        rationale = _computed_primary_metric_rationale(request, allocations, candidates, allocation.unallocated_budget_usd)
+        rationale_validation = {
+            "kind": "rationale_consistency",
+            "status": "corrected",
+            "reason": "The model's ad-specific primary-metric comparison conflicted with the computed candidate ranking; final wording was rebuilt from the computed plan.",
+            "source_ids": sorted({request["case_id"], *(source for candidate in candidates for source in candidate.evidence_ids)}),
+        }
+        refs_json.append({"source_id": request["case_id"], "detail": rationale_validation["reason"]})
     creative = list(getattr(agent_result, "creative_recommendations", ())) if agent_result else []
     comparisons = list(getattr(agent_result, "comparisons", ())) if agent_result else []
     comparisons.extend(test_slots)
+    if reservation_comparison:
+        comparisons.append(reservation_comparison)
+    if rationale_validation:
+        comparisons.append(rationale_validation)
+    delivery_by_id = {item["delivery_id"]: item for item in evidence.get("deliveries", [])}
+    metric_by_pair = {(item.get("ad_variant_id"), (item.get("scope") or {}).get("scope_id")): item for item in metrics_rows}
+    pending_treatments = []
+    for experiment in evidence.get("ab_tests", []):
+        if "treatment" not in str(experiment.get("changed_element", "")).lower():
+            continue
+        delivery = delivery_by_id.get(experiment.get("delivery_id"), {})
+        pair = (delivery.get("ad_id"), delivery.get("scope_id"))
+        metric = metric_by_pair.get(pair, {})
+        secondary_metric = metric.get("secondary") or {}
+        if secondary_metric.get("status") == "pending":
+            pending_reports = [item for item in evidence.get("secondary_reports", [])
+                               if item.get("delivery_id") == experiment.get("delivery_id")]
+            report_ids = [item.get("report_id") for item in pending_reports]
+            pending_treatments.append({"comparison_id": experiment.get("comparison_id"), "delivery_id": experiment.get("delivery_id"),
+                                       "ad_id": pair[0], "scope_id": pair[1], "metric": secondary_metric.get("name"),
+                                       "settles_on": secondary_metric.get("settles_on") or next((item.get("settles_on") for item in pending_reports if item.get("settles_on")), None),
+                                       "source_ids": [experiment.get("comparison_id"), *report_ids]})
+    if pending_treatments:
+        blocked_ids = {item["ad_id"] for item in pending_treatments if item.get("ad_id")}
+        for recommendation in creative:
+            recommendation_ids = set(recommendation.get("source_ids", []))
+            if recommendation_ids.intersection(blocked_ids | {item["comparison_id"] for item in pending_treatments}):
+                recommendation["status"] = "hold_pending_secondary"
+                recommendation["proposed_change"] = "Hold treatment deployment/edit until the cited secondary metric settles and passes the client limit."
+        comparisons.append({"kind": "pending_metric_guard", "decision": "hold_treatment_edit",
+                            "metric": pending_treatments[0]["metric"], "blocked_treatments": pending_treatments,
+                            "source_ids": sorted({source for item in pending_treatments for source in item["source_ids"]})})
+        existing_ref_ids = {item.get("source_id") for item in refs_json}
+        for item in pending_treatments:
+            for source_id in item["source_ids"]:
+                if source_id and source_id not in existing_ref_ids:
+                    refs_json.append({"source_id": source_id, "detail": "Pending treatment comparison or secondary metric; do not deploy the edit before settlement."})
+                    existing_ref_ids.add(source_id)
+        funded_control = next((item for item in allocations if item["ad_variant_id"] not in blocked_ids), None)
+        rationale = (f"Do not apply the proposed treatment edit before the next flight: the treatment's {pending_treatments[0]['metric']} result is pending"
+                     + (f" until {pending_treatments[0]['settles_on']}" if pending_treatments[0].get("settles_on") else "")
+                     + (f". Keep the supported control allocation at ${funded_control['allocation_usd']:.2f}" if funded_control else ". No treatment spend is supported")
+                     + f"; the client's {request['secondary_metric']} ceiling remains in force.")
     if selected_test:
         infeasible = [item for item in test_slots if item.get("kind") == "test_slot_feasibility" and not item.get("feasible")]
         rejection_reasons = []
@@ -405,8 +624,18 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
                      f"{selected_test['label']} with {selected_test['sample_per_arm']} users per arm, costing ${selected_test['price_usd']} separately; "
                      f"it settles {selected_test['settled_date']} by the {selected_test['deadline']} deadline. " + " ".join(rejection_reasons))
     elif test_warnings:
-        rationale = (f"No source-validated test slot can be scheduled. ${allocation.unallocated_budget_usd:.2f} remains unallocated for rollout; "
-                     "a current quoted inventory option with arm capacity, timing, and price is needed before scheduling a test.")
+        budget_comparison = next((item for item in test_slots if item.get("kind") == "test_budget_feasibility"), None)
+        if budget_comparison and not budget_comparison["feasible"]:
+            if budget_comparison.get("minimum_required_usd") is None:
+                rationale = (f"A test budget constraint appears in the request, but its minimum could not be validated from an exact source quote. "
+                             f"${allocation.unallocated_budget_usd:.2f} remains unallocated; no test is scheduled until the per-arm minimum and any setup fee are cited.")
+            else:
+                rationale = (f"The test requires at least ${budget_comparison['minimum_required_usd']}; only "
+                             f"${budget_comparison['remaining_budget_usd']} remains after supported rollout allocations, leaving a "
+                             f"${budget_comparison['shortfall_usd']} shortfall. No test is funded; the rollout remainder stays unallocated.")
+        else:
+            rationale = (f"No source-validated test slot can be scheduled. ${allocation.unallocated_budget_usd:.2f} remains unallocated for rollout; "
+                         "a current quoted inventory option with arm capacity, timing, and price is needed before scheduling a test.")
     return {
         "case_id": request["case_id"], "allocations_json": allocations,
         "unallocated_budget_usd": f"{allocation.unallocated_budget_usd:.2f}",

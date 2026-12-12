@@ -47,3 +47,35 @@ def test_restriction_effect_is_validated_and_preserved():
     }], sources={"case_1": "Do not fund ad_1 in scope_1."}, known_ad_ids={"ad_1"},
         known_scope_ids={"scope_1"}, as_of="2026-06-05", decision_deadline="2026-06-12")
     assert not result["valid"]
+
+
+def test_exclusion_requires_linked_placement_and_explicit_prohibition():
+    sources = {
+        "brief": "Get platform engineers in the US and Canada to download the guide.",
+        "case_1": "Do not fund ad_1 in scope_1.",
+    }
+    kwargs = dict(sources=sources, known_ad_ids={"ad_1"}, known_scope_ids={"scope_1"},
+                  known_scope_markets={"scope_1": "US|United States"}, as_of="2026-06-05",
+                  decision_deadline="2026-06-12", request_source_id="case_1")
+    unlinked = validate_question_terms([{
+        "kind": "eligibility_restriction", "value": "exclude all out-of-market scopes", "effect": "exclude",
+        "source_id": "brief", "source_text": sources["brief"],
+    }], **kwargs)
+    assert unlinked["valid"] == []
+    assert any("blanket exclusions" in item["reason"] for item in unlinked["rejected"])
+    assert any("explicit prohibitive" in item["reason"] for item in unlinked["rejected"])
+
+    positive_target = validate_question_terms([{
+        "kind": "eligibility_restriction", "value": "exclude the US placement", "effect": "exclude",
+        "source_id": "brief", "source_text": "in the US and Canada", "scope_id": "scope_1",
+    }], **kwargs)
+    assert positive_target["valid"] == []
+    assert any("explicit prohibitive" in item["reason"] for item in positive_target["rejected"])
+
+    explicit = validate_question_terms([{
+        "kind": "eligibility_restriction", "value": "exclude this placement", "effect": "exclude",
+        "source_id": "case_1", "source_text": "Do not fund ad_1 in scope_1.",
+        "ad_id": "ad_1", "scope_id": "scope_1",
+    }], **kwargs)
+    assert explicit["rejected"] == []
+    assert explicit["valid"][0]["effect"] == "exclude"

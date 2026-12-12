@@ -93,8 +93,23 @@ class Candidate:
         incentive = decimal(self.incentive_cost_usd)
         if spend is None or spend <= 0 or outcomes is None or value is None or incentive is None:
             return None
+        block = money(self.block_usd)
+        if block is not None:
+            projected = self.projected_outcomes
+            if projected is None or block <= 0:
+                return None
+            net = Decimal(projected) * (value - incentive) - block
+            return net / block
         net = Decimal(outcomes) * (value - incentive) - spend
         return net / spend
+
+    @property
+    def projected_outcomes(self) -> int | None:
+        block, spend = money(self.block_usd), money(self.spend_usd)
+        if block is None or spend is None or spend <= 0 or self.qualifying_outcomes is None:
+            return None
+        estimate = block * Decimal(self.qualifying_outcomes) / spend
+        return int(estimate.to_integral_value(rounding=ROUND_DOWN))
 
 
 @dataclass(frozen=True)
@@ -135,12 +150,18 @@ def _rank_key(candidate: Candidate, objective: str) -> tuple[Any, ...] | None:
     ):
         return None
     if objective == "cost_per_outcome":
+        block = money(candidate.block_usd)
+        projected = candidate.projected_outcomes
+        if block is not None:
+            if projected is None or projected <= 0:
+                return None
+            return (block / Decimal(projected), -projected, candidate.ad_id, candidate.scope_id)
         value = candidate.cost_per_outcome
         if value is None:
             return None
         return (value, -(candidate.qualifying_outcomes or 0), candidate.ad_id, candidate.scope_id)
     if objective == "max_confirmed_outcomes":
-        outcomes = candidate.qualifying_outcomes
+        outcomes = candidate.projected_outcomes if candidate.block_usd is not None else candidate.qualifying_outcomes
         if outcomes is None:
             return None
         cost = candidate.cost_per_outcome or Decimal("Infinity")
@@ -159,6 +180,7 @@ def allocate(
     budget_usd: Decimal | float | int | str,
     candidates: list[Candidate],
     scope_caps_usd: dict[str, Decimal | float | int | str | None],
+    max_options: int | None = None,
 ) -> AllocationResult:
     """Fill sorted passing candidates, spilling after an applicable cap binds.
 
@@ -168,6 +190,8 @@ def allocate(
     budget = money(budget_usd)
     if budget is None:
         raise ValueError("A request budget is required")
+    if max_options is not None and max_options < 1:
+        raise ValueError("max_options must be positive when set")
     scope_left: dict[str, Decimal | None] = {
         scope_id: money(cap) if cap is not None else None
         for scope_id, cap in scope_caps_usd.items()
@@ -197,6 +221,8 @@ def allocate(
     allocations: list[Allocation] = []
     ad_left: dict[tuple[str, str], Decimal | None] = {}
     for _, candidate in ranked:
+        if max_options is not None and len(allocations) >= max_options:
+            break
         if budget <= ZERO:
             break
         key = (candidate.ad_id, candidate.scope_id)

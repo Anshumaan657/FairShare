@@ -14,7 +14,26 @@ DATE_KINDS = {"effective_date", "deadline", "test_date"}
 TEXT_KINDS = {"creative_restriction", "eligibility_restriction", "test_constraint"}
 FIXED_OPTION_KIND = "fixed_booking_option"
 TEST_SLOT_KIND = "test_slot_option"
-ALLOWED_KINDS = MONEY_KINDS | INTEGER_KINDS | DATE_KINDS | TEXT_KINDS | {FIXED_OPTION_KIND, TEST_SLOT_KIND}
+TEST_BUDGET_KIND = "test_budget_requirement"
+SINGLE_RESERVATION_KIND = "single_reservation_only"
+ALLOWED_KINDS = MONEY_KINDS | INTEGER_KINDS | DATE_KINDS | TEXT_KINDS | {FIXED_OPTION_KIND, TEST_SLOT_KIND, TEST_BUDGET_KIND, SINGLE_RESERVATION_KIND}
+TEST_BUDGET_CUE = re.compile(
+    r"\b(?:at\s+least|minimum(?:\s+of)?)\b.{0,100}\bper\s+arm\b|"
+    r"\b(?:per\s+arm|each\s+arm)\b.{0,100}\$\s*\d|"
+    r"\b(?:one[- ]time|setup)\s+(?:setup\s+)?fee\b",
+    re.IGNORECASE | re.DOTALL,
+)
+EXPLICIT_EXCLUSION_CUE = re.compile(
+    r"\b(?:do\s+not|don't|must\s+not|cannot|can't|not\s+(?:eligible|approved|serviceable|supported|permitted|allowed|funded)|"
+    r"ineligible|prohibited|exclude(?:d)?|no\s+funding|outside\s+(?:the\s+)?(?:serviceable|eligible|approved|target|coverage)\s+"
+    r"(?:area|region|market|scope)s?)\b",
+    re.IGNORECASE,
+)
+
+
+def requires_test_budget_requirement(question: str) -> bool:
+    """Whether the request text states a per-arm minimum or test setup fee."""
+    return bool(TEST_BUDGET_CUE.search(str(question or "")))
 
 
 def _number_is_cited(source_text: str, value: Any) -> bool:
@@ -87,7 +106,7 @@ def validate_question_terms(
                 value = Decimal(str(term.get("value")))
                 if not value.is_finite() or value < 0:
                     raise InvalidOperation
-                if term.get("unit", "USD") != "USD":
+                if str(term.get("unit", "USD")).upper() != "USD":
                     issues.append("money term must use USD")
                 normalized["value"] = str(value)
                 normalized["unit"] = "USD"
@@ -131,6 +150,21 @@ def validate_question_terms(
                 if not isinstance(effect, str) or effect not in {"exclude", "note"}:
                     issues.append("restriction effect must be exclude or note")
                 normalized["effect"] = effect
+                ad_id = term.get("ad_id")
+                scope_id = term.get("scope_id")
+                if ad_id is not None and (not isinstance(ad_id, str) or ad_id not in known_ad_ids):
+                    issues.append("restriction ad_id must identify a known ad")
+                if scope_id is not None and (not isinstance(scope_id, str) or scope_id not in known_scope_ids):
+                    issues.append("restriction scope_id must identify a known scope")
+                if effect == "exclude":
+                    if ad_id is None and scope_id is None:
+                        issues.append("an exclusion must link to a specific ad or scope; blanket exclusions are not allowed")
+                    if not isinstance(source_text, str) or not EXPLICIT_EXCLUSION_CUE.search(source_text):
+                        issues.append("exclusion requires explicit prohibitive or ineligibility language in its exact source quote")
+                    if isinstance(source_id, str) and source_id in (applicable_limit_links or {}):
+                        expected_link = (applicable_limit_links or {})[source_id]
+                        if (ad_id, scope_id) != expected_link:
+                            issues.append("an ad-limit exclusion must link to the ad and scope of its cited limit record")
         elif kind == FIXED_OPTION_KIND:
             question = sources.get(str(source_id), "")
             value = term.get("value")
@@ -262,6 +296,33 @@ def validate_question_terms(
                     # Keep this as a valid but infeasible option; Python reports the reason.
                     pass
                 normalized["value"] = clean
+        elif kind == TEST_BUDGET_KIND:
+            value = term.get("value")
+            if source_id != request_source_id or not isinstance(value, dict):
+                issues.append("test budget requirement must be a structured request-sourced object")
+            else:
+                clean = {}
+                for field in ("media_per_arm_usd", "setup_fee_usd"):
+                    raw = value.get(field, 0)
+                    try:
+                        amount = Decimal(str(raw))
+                        if not amount.is_finite() or amount < 0:
+                            raise InvalidOperation
+                        if amount > 0 and not _number_is_cited(str(source_text or ""), amount):
+                            issues.append(f"test budget {field} is not supported by its exact source text")
+                        clean[field] = str(amount)
+                    except (InvalidOperation, TypeError, ValueError):
+                        issues.append(f"test budget {field} must be non-negative finite USD")
+                if not any(clean.values()):
+                    issues.append("test budget requirement must set a positive media or setup amount")
+                normalized["value"] = clean
+        elif kind == SINGLE_RESERVATION_KIND:
+            if source_id != request_source_id or term.get("value") is not True:
+                issues.append("single-reservation requirement must be true and cite the request")
+            question = sources.get(str(source_id), "")
+            if not isinstance(source_text, str) or not re.search(r"\b(?:at most one|one complete|full-budget alternatives|full budget alternatives|choose one)\b", question, re.I):
+                issues.append("request does not explicitly require one reservation alternative")
+            normalized["value"] = True
         ad_id = term.get("ad_id")
         if ad_id is not None and (not isinstance(ad_id, str) or ad_id not in known_ad_ids):
             issues.append("ad_id is not present in this case evidence")

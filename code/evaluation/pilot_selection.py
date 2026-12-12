@@ -16,6 +16,21 @@ MODEL_JUDGEMENT = re.compile(
 )
 
 
+def request_complexity(row: dict[str, Any]) -> tuple[int, int, str]:
+    """A stable, case-ID-agnostic priority for constraint-dense requests."""
+    question = str(row.get("question", ""))
+    score = 0
+    score += 4 * len(re.findall(r"\b(?:test slot|slot quote|per arm|capacity|review days|settle(?:s|d) by|setup fee)\b", question, re.I))
+    score += 3 * len(re.findall(r"\b(?:reservation|block|signed|full[- ]budget|at most one|no partial)\b", question, re.I))
+    score += 3 * len(re.findall(r"\b(?:pending|settled|as of|reported by|return ceiling|no-show|protect|limit)\b", question, re.I))
+    score += 2 * len(re.findall(r"\b(?:image|video|creative|caption|visual|edit|treatment|control)\b", question, re.I))
+    score += 2 * len(re.findall(r"\b(?:market|placement|scope|region|country|city|audience)\b", question, re.I))
+    score += min(8, len(question) // 180)
+    score += 2 if row.get("objective") == "net_value" else 0
+    score += 1 if row.get("objective") == "max_confirmed_outcomes" else 0
+    return score, len(question), str(row.get("case_id", ""))
+
+
 def _score(row: dict[str, Any]) -> int:
     question = str(row.get("question", ""))
     return (3 if re.search(r"\b(?:image|video|clip|thumbnail|visual|artwork)\b", question, re.I) else 0) \

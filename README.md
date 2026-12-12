@@ -14,7 +14,7 @@ Read [`problem_statement.md`](./problem_statement.md) for the complete challenge
 
 ## Quick Start
 
-FairShare uses the Google Gemini API free tier through its OpenAI-compatible endpoint. The selected `gemini-3.5-flash-lite` model is available to the configured key and supports image input and function calling; both token rates are set to $0. Configure exact per-project RPM/TPM/RPD from AI Studio in `.env`; leave them blank if unknown. FairShare never falls back to paid models. See [`code/evaluation/gemini_models.md`](code/evaluation/gemini_models.md) for the 70 model IDs the key listed.
+FairShare uses the Google Gemini API free tier through its OpenAI-compatible endpoint. The selected `gemini-3.5-flash-lite` model is available to the configured key and supports image input and function calling; both token rates are set to $0. For this run, the user supplied 15 RPM / 250K TPM / 500 RPD and a current count of 81; `.env` configures a conservative client throttle of 10 RPM / 180K TPM and stops at 480 daily attempts, counting retries. The local counter takes precedence when it is higher than the dashboard snapshot. FairShare never enables billing or falls back to paid models. See [`code/evaluation/gemini_models.md`](code/evaluation/gemini_models.md) for the 70 model IDs the key listed.
 
 Clone the repository and open it at the root.
 

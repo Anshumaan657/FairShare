@@ -191,7 +191,7 @@ def test_agent_cost_cap_fails_closed_when_provider_prices_are_unknown(tmp_path):
 
 def test_agent_reports_terms_and_citations_rejected_by_validation(tmp_path):
     response = final_json(
-        terms=[{"kind": "unit_value_usd", "value": 10, "unit": "USD", "source_id": "invented", "source_text": "$10"}],
+        terms=[{"kind": "price_usd", "value": 10, "unit": "USD", "source_id": "invented", "source_text": "$10"}],
         creative_recommendations=[{"ad_variant_id": "ad_1", "source_ids": ["invented"]}],
         comparisons=[{"finding": "Lift", "source_ids": ["invented"]}],
     )
@@ -228,6 +228,62 @@ def test_agent_repairs_an_invalid_slot_quote_once_with_current_source_text(tmp_p
     assert len(provider.calls) == 2
     assert result.valid_terms[0]["kind"] == "test_slot_option"
     assert '"event":"term_repair_requested"' in (tmp_path / "request_slot.jsonl").read_text()
+
+
+def test_agent_repairs_invalid_single_reservation_quote_once(tmp_path):
+    class ReservationToolset(FakeToolset):
+        request = {**FakeToolset.request, "question": "Use at most one reservation, and leave the rest unallocated."}
+    bad = {"kind": "single_reservation_only", "value": True, "source_id": "case_unit", "source_text": "Use at most one."}
+    good = {**bad, "source_text": "Use at most one reservation"}
+    provider = ScriptedProvider([ModelReply(text=final_json(terms=[bad])), ModelReply(text=final_json(terms=[good]))])
+    result = CampaignAgent(ReservationToolset(), provider, trace_dir=tmp_path).run()
+    assert len(provider.calls) == 2
+    assert result.valid_terms == (good,)
+    trace = (tmp_path / "case_unit.jsonl").read_text()
+    assert '"event":"term_repair_requested"' in trace
+
+
+def test_missing_current_signed_unit_value_triggers_one_bounded_repair(tmp_path):
+    class NetValueToolset(FakeToolset):
+        request = {**FakeToolset.request, "objective": "net_value", "outcome_value_usd": "",
+                   "question": "Compare the signed contribution per qualifying order."}
+        evidence = {"brief": None, "ad_limits": [{"limit_id": "limit_1", "ad_id": "ad_1", "scope_id": "scope_1",
+                    "max_spend_usd": 50, "effective_on": "2026-06-01", "reported_on": "2026-06-01",
+                    "reported_by_cutoff": True, "effective_by_cutoff": True,
+                    "reason": "Signed contribution is $6.00 per qualifying order."}]}
+    term = {"kind": "unit_value_usd", "value": 6, "unit": "USD", "source_id": "limit_1",
+            "source_text": "Signed contribution is $6.00 per qualifying order.", "ad_id": "ad_1", "scope_id": "scope_1"}
+    provider = ScriptedProvider([ModelReply(text=final_json(terms=[])), ModelReply(text=final_json(terms=[term]))])
+    result = CampaignAgent(NetValueToolset(), provider, trace_dir=tmp_path).run()
+    assert len(provider.calls) == 2
+    assert result.valid_terms[0]["kind"] == "unit_value_usd"
+    assert '"event":"term_repair_requested"' in (tmp_path / "case_unit.jsonl").read_text()
+
+
+def test_agent_does_not_spend_a_repair_turn_on_unneeded_or_unsupported_terms(tmp_path):
+    class StructuredValueToolset(FakeToolset):
+        request = {**FakeToolset.request, "objective": "net_value", "outcome_value_usd": "26.0",
+                   "question": "Which ad should receive the budget?"}
+    response = final_json(terms=[{"kind": "single_reservation_only", "value": True, "source_id": "case_unit",
+                                  "source_text": "Which ad should receive the budget?"},
+                                 {"kind": "unit_value_usd", "value": 30, "unit": "USD",
+                                  "source_id": "invented", "source_text": "$30"}])
+    provider = ScriptedProvider([ModelReply(text=response)])
+    result = CampaignAgent(StructuredValueToolset(), provider, trace_dir=tmp_path).run()
+    assert len(provider.calls) == 1
+    assert len(result.rejected_terms) == 2
+
+
+def test_missing_per_arm_test_minimum_triggers_one_bounded_repair(tmp_path):
+    question = "Recommend an A/B test. A useful comparison requires at least $28 of media per arm."
+    class TestBudgetToolset(FakeToolset):
+        request = {**FakeToolset.request, "question": question}
+    term = {"kind": "test_budget_requirement", "value": {"media_per_arm_usd": 28, "setup_fee_usd": 0},
+            "source_id": "case_unit", "source_text": "A useful comparison requires at least $28 of media per arm."}
+    provider = ScriptedProvider([ModelReply(text=final_json(terms=[])), ModelReply(text=final_json(terms=[term]))])
+    result = CampaignAgent(TestBudgetToolset(), provider, trace_dir=tmp_path).run()
+    assert len(provider.calls) == 2
+    assert result.valid_terms[0]["kind"] == "test_budget_requirement"
 
 
 def test_model_judge_requires_typed_boolean_verdicts(tmp_path):

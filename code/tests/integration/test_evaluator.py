@@ -4,7 +4,7 @@ import json
 from fairshare.evaluator import _deterministic_check, evaluate_run
 from fairshare.planning import create_plan
 from fairshare.store import EvidenceStore
-from fairshare.provider import DailyQuotaExceeded, ScriptedProvider
+from fairshare.provider import DailyQuotaExceeded, ModelReply, ScriptedProvider
 from main import _write_output
 
 
@@ -63,8 +63,36 @@ def test_judge_quota_exhaustion_leaves_later_cases_unjudged(tmp_path):
     provider = QuotaJudge([])
     result = evaluate_run(ROOT, output, trace_dir=tmp_path / "traces", evaluation_dir=tmp_path / "evaluation",
                           use_llm_judge=True, provider=provider, judge_cost_cap_usd=0, case_ids=selected)
-    assert [item["llm_judge"]["status"] for item in result["verdicts"]] == ["daily_quota_exhausted", "not_run_due_to_quota"]
+    assert [item["llm_judge"]["status"] for item in result["verdicts"]] == ["daily_quota_exhausted", "daily_quota_exhausted"]
     report = (tmp_path / "evaluation" / "evaluation.md").read_text()
     assert "LLM judge daily_quota_exhausted" in report
-    assert "LLM judge not_run_due_to_quota" in report
     assert len(provider.calls) == 0
+
+
+def test_llm_judge_batches_five_cases_and_returns_independent_verdicts(tmp_path):
+    store = EvidenceStore(ROOT)
+    selected = [row["case_id"] for row in store.list_requests()[:10]]
+    rows = [create_plan(store.get_case_evidence(case_id), [], None) for case_id in selected]
+    output = tmp_path / "output.csv"
+    _write_output(output, rows)
+    replies = []
+    for offset in (0, 5):
+        ids = selected[offset:offset + 5]
+        payload = {"verdicts": [{"case_id": case_id, "evidence": True, "reasoning": True,
+                                 "decision": True, "issues": []} for case_id in ids]}
+        replies.append(ModelReply(text=json.dumps(payload), input_tokens=120, output_tokens=80,
+                                  model="test-model", provider="mock"))
+    provider = ScriptedProvider(replies)
+    result = evaluate_run(ROOT, output, trace_dir=tmp_path / "traces", use_llm_judge=True,
+                          provider=provider, judge_cost_cap_usd=0, evaluation_dir=tmp_path / "evaluation",
+                          case_ids=selected)
+    assert len(provider.calls) == 2
+    assert [item["llm_judge"]["status"] for item in result["verdicts"]] == ["judged"] * 10
+    assert [item["case_id"] for item in result["verdicts"]] == selected
+    from fairshare.tracing import usage_from_trace
+    usage = usage_from_trace(tmp_path / "traces")
+    assert usage["judge_batches"] == 2
+    assert usage["judge_cases"] == 10
+    assert usage["judge_calls"] == 2
+    report = (tmp_path / "evaluation" / "usage_report.md").read_text()
+    assert "Judge batch requests: 2; submitted case verdicts: 10; maximum batch size: 5" in report
