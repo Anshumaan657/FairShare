@@ -78,4 +78,3 @@ def test_provider_rejects_remote_http_and_embedded_credentials_without_network()
     provider = OpenAICompatibleProvider("https://user:pass@model.example/v1", "secret", "model")
     with pytest.raises(ValueError, match="credentials"):
         provider.complete([], [])
-

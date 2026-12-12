@@ -30,4 +30,3 @@ def test_case26_tools_return_serializable_metrics_creative_and_case_scoped_evide
     assert outside.error
     assert "ValueError" in outside.content
     assert "scope_does_not_exist" not in outside.content
-

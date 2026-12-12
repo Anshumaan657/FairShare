@@ -31,4 +31,3 @@ def test_terms_reject_unknown_ids_invalid_dates_and_untrusted_shapes():
         as_of="2026-06-05", decision_deadline="2026-06-12")
     assert not result["valid"]
     assert len(result["rejected"]) == 4
-
