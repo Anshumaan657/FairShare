@@ -2,6 +2,8 @@
 
 FairShare uses a bounded language-model agent to parse question terms, select case-pinned evidence tools, inspect relevant creatives, and explain a recommendation. Python computes metrics, resolves applicable ad revisions, enforces independent ad and scope caps, allocates budget, and validates the CSV.
 
+Completed comparisons are retrieved with both arms and their design fields. The agent reports an element-level result only when the comparison isolates that element; otherwise it describes the full-ad result or proposes a controlled follow-up with a primary/secondary decision rule. The evaluator recomputes supported metrics and verifies citations, eligibility, caps, budget reconciliation, and secondary limits, then can ask an LLM judge to review evidence support and comparison reasoning. Judge output is advisory alongside deterministic checks.
+
 ## Run
 
 Requires Python 3.10+ and the standard library. Tests use `pytest`.
