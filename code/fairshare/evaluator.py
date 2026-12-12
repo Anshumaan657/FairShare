@@ -225,12 +225,21 @@ def _judge_case(provider: ModelProvider, request: dict[str, str], evidence: dict
 
 def evaluate_run(repo_root: str | Path, output_csv: str | Path, *, trace_dir: str | Path | None = None,
                  use_llm_judge: bool = False, provider: ModelProvider | None = None,
-                 judge_cost_cap_usd: float | None = None, evaluation_dir: str | Path | None = None) -> dict[str, Any]:
+                 judge_cost_cap_usd: float | None = None, evaluation_dir: str | Path | None = None,
+                 case_ids: list[str] | None = None) -> dict[str, Any]:
     root = Path(repo_root).resolve()
     traces = Path(trace_dir) if trace_dir else root / "code" / "traces"
     reports = Path(evaluation_dir) if evaluation_dir else root / "code" / "evaluation"
     store = EvidenceStore(root)
     requests = store.list_requests()
+    if case_ids:
+        indexed = {request["case_id"]: request for request in requests}
+        missing_ids = sorted(set(case_ids) - set(indexed))
+        if missing_ids:
+            raise ValueError(f"Unknown scored request IDs: {', '.join(missing_ids)}")
+        if len(set(case_ids)) != len(case_ids):
+            raise ValueError("case_ids cannot contain duplicates")
+        requests = [indexed[case_id] for case_id in case_ids]
     output, duplicates = _load_output(output_csv)
     verdicts = []
     for request in requests:
@@ -247,7 +256,7 @@ def evaluate_run(repo_root: str | Path, output_csv: str | Path, *, trace_dir: st
               "extra_case_ids": extra, "duplicate_case_ids": duplicates, "verdicts": verdicts}
     if reports:
         reports.mkdir(parents=True, exist_ok=True)
-        lines = ["# FairShare whole-run evaluation", "", f"Requests: {len(requests)}", f"Output rows: {len(output)}",
+        lines = ["# FairShare whole-run evaluation", "", f"Requests: {len(requests)}", f"Output rows: {sum(item['case_id'] in output for item in requests)}",
                  f"Missing: {len(missing)}; extra: {len(extra)}; duplicate: {len(duplicates)}", "",
                  "## Per-case verdicts", ""]
         for item in verdicts:
@@ -261,7 +270,7 @@ def evaluate_run(repo_root: str | Path, output_csv: str | Path, *, trace_dir: st
         (reports / "evaluation.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
         usage = usage_from_trace(traces) if traces.exists() else {"models": [], "total_calls": 0, "input_tokens": 0, "output_tokens": 0, "estimated_cost_usd": 0}
         total_tokens = usage["input_tokens"] + usage["output_tokens"]
-        lines = ["# Model usage and cost", "", f"Requests in full run: {len(requests)}", f"Model calls: {usage['total_calls']}",
+        lines = ["# Model usage and cost", "", f"Requests in evaluated run: {len(requests)}", f"Model calls: {usage['total_calls']}",
                  f"Input tokens: {usage['input_tokens']}", f"Output tokens: {usage['output_tokens']}", f"Total tokens: {total_tokens}",
                  f"Average tokens per request: {total_tokens / len(requests) if requests else 0:.2f}",
                  f"Estimated total cost (USD): {usage['estimated_cost_usd']:.6f}",

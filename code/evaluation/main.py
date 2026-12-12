@@ -24,9 +24,14 @@ def main() -> None:
     parser.add_argument("--llm-judge", action="store_true", help="Use one additional model call per scored request.")
     parser.add_argument("--judge-case-cost-cap-usd", type=float, help="Per-request judge cost cap; requires configured pricing.")
     parser.add_argument("--trace-dir", type=Path, help="Trace directory for the run being evaluated.")
+    parser.add_argument("--evaluation-dir", type=Path, help="Report directory; use a separate path for pilot results.")
+    parser.add_argument("--case-ids", help="Comma-separated scored case IDs for a targeted pilot evaluation.")
     parser.add_argument("--confirm-full-run", action="store_true", help="Confirm the full scored run and judge cost were reviewed.")
     args = parser.parse_args()
     root = args.repo_root.resolve()
+    case_ids = [value.strip() for value in args.case_ids.split(",") if value.strip()] if args.case_ids else None
+    if case_ids and len(set(case_ids)) != len(case_ids):
+        parser.error("--case-ids cannot contain duplicates")
     output = args.output or root / "output.csv"
     if args.score_samples:
         result = score_samples(output, root / "dataset" / "sample_output.csv")
@@ -36,13 +41,14 @@ def main() -> None:
             return
     if args.llm_judge and args.judge_case_cost_cap_usd is None:
         parser.error("LLM judge runs require --judge-case-cost-cap-usd")
-    if args.llm_judge and not args.confirm_full_run:
+    if args.llm_judge and (not case_ids or len(case_ids) >= 500) and not args.confirm_full_run:
         parser.error("500-case LLM judging requires --confirm-full-run after cost review")
     provider = OpenAICompatibleProvider.from_env(root / ".env") if args.llm_judge else None
     if provider is not None and (provider.input_cost_per_million_usd is None or provider.output_cost_per_million_usd is None):
         parser.error("LLM judge runs require configured FAIRSHARE input/output token prices")
     result = evaluate_run(root, output, use_llm_judge=args.llm_judge, provider=provider,
-                          judge_cost_cap_usd=args.judge_case_cost_cap_usd, trace_dir=args.trace_dir)
+                          judge_cost_cap_usd=args.judge_case_cost_cap_usd, trace_dir=args.trace_dir,
+                          evaluation_dir=args.evaluation_dir, case_ids=case_ids)
     print(json.dumps({key: value for key, value in result.items() if key != "verdicts"}, indent=2))
 
 

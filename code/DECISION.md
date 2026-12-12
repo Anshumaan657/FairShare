@@ -81,3 +81,11 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** Preserve a validated `effect` on extracted restriction terms with only `exclude` or `note`. The model links exclusions to evidenced ad/scope IDs; deterministic planning applies only linked exclusions and surfaces unlinked restrictions as warnings. All effects remain grounded in exact source text and source IDs.
 - **Alternatives rejected and why:** Inferring exclusion from free-form text in Python is brittle. Letting model prose directly suppress or allocate placements bypasses a validated interface.
 - **Consequences:** Question-specific exclusions can affect eligibility while descriptive restrictions remain visible; ambiguous unlinked terms cannot silently zero a placement.
+
+## 2026-12-12T20:22:21+05:30 — Evaluator subset mode for bounded pilots
+
+- **Status:** Accepted
+- **Context:** The first approved model run is a ten-case pilot and must be evaluated with the same evidence/reasoning/decision workflow and optional LLM judge before the separately gated 500-case run.
+- **Decision:** Allow the evaluator CLI and API to select explicit scored case IDs and write pilot reports to a separate directory. Preserve the complete scored request set as the default and the required full-run report path for final evaluation.
+- **Alternatives rejected and why:** Running the 500-case evaluator against a ten-row pilot creates hundreds of misleading missing-output failures and conflates pilot usage with full-run usage. Hand-written pilot checks duplicate evaluator logic.
+- **Consequences:** Pilot metrics and LLM judge can be measured on ten varied requests without overwriting the final report or starting the full run.
