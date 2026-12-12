@@ -48,3 +48,25 @@ def test_unpriced_remaining_capacity_is_flagged_without_zeroing_placement():
     assert result["allocations_json"] == [{"ad_variant_id": "ad_x", "scope": {"scope_id": "scope_x"}, "allocation_usd": 50.0}]
     assert any("no validated price conversion" in warning for warning in result["_warnings"])
     assert any("no validated price conversion" in ref["detail"] for ref in result["evidence_refs_json"])
+
+
+def test_linked_exclusion_term_removes_only_its_placement_and_cites_the_source():
+    evidence = {
+        "request": {"case_id": "case_x", "campaign_id": "campaign_x", "question": "Do not fund ad_x in scope_x.",
+                    "as_of": "2026-06-05", "decision_deadline": "2026-06-10", "budget_usd": "50",
+                    "objective": "cost_per_outcome", "success_event": "purchase", "outcome_value_usd": "",
+                    "incentive_cost_usd": "", "secondary_metric": "return_rate", "secondary_operator": "<=", "secondary_limit_pct": "8"},
+        "brief": None,
+        "scopes": [{"scope_id": "scope_x", "eligible": 1, "max_spend_usd": 100}],
+        "deliveries": [{"delivery_id": "delivery_x", "scope_id": "scope_x", "ad_id": "ad_x", "delivery_date": "2026-06-01", "spend_usd": 10}],
+        "outcome_reports": [{"report_id": "out_x", "delivery_id": "delivery_x", "event": "purchase", "stage": "outcome", "count": 2, "reported_on": "2026-06-03", "settles_on": None, "measurement_definition": "one purchase"}],
+        "secondary_reports": [{"report_id": "secondary_x", "delivery_id": "delivery_x", "metric": "return_rate", "numerator": 1, "denominator": 50, "window_days": 1, "reported_on": "2026-06-03", "settles_on": None}],
+        "ad_limits": [], "ads": [{"ad_id": "ad_x"}], "ab_tests": [], "video_segments": [],
+    }
+    term = {"kind": "eligibility_restriction", "value": "exclude", "effect": "exclude",
+            "source_id": "case_x", "source_text": "Do not fund ad_x in scope_x.",
+            "ad_id": "ad_x", "scope_id": "scope_x"}
+    result = create_plan(evidence, [term], None)
+    assert result["allocations_json"] == []
+    assert result["unallocated_budget_usd"] == "50.00"
+    assert any("Excluded ad_x@scope_x" in warning for warning in result["_warnings"])

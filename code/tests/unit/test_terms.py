@@ -31,3 +31,19 @@ def test_terms_reject_unknown_ids_invalid_dates_and_untrusted_shapes():
         as_of="2026-06-05", decision_deadline="2026-06-12")
     assert not result["valid"]
     assert len(result["rejected"]) == 4
+
+
+def test_restriction_effect_is_validated_and_preserved():
+    result = validate_question_terms([{
+        "kind": "eligibility_restriction", "value": "exclude", "effect": "exclude",
+        "source_id": "case_1", "source_text": "Do not fund ad_1 in scope_1.",
+        "ad_id": "ad_1", "scope_id": "scope_1",
+    }], sources={"case_1": "Do not fund ad_1 in scope_1."}, known_ad_ids={"ad_1"},
+        known_scope_ids={"scope_1"}, as_of="2026-06-05", decision_deadline="2026-06-12")
+    assert result["valid"][0]["effect"] == "exclude"
+    result = validate_question_terms([{
+        "kind": "eligibility_restriction", "value": "exclude", "effect": ["exclude"],
+        "source_id": "case_1", "source_text": "Do not fund ad_1 in scope_1.",
+    }], sources={"case_1": "Do not fund ad_1 in scope_1."}, known_ad_ids={"ad_1"},
+        known_scope_ids={"scope_1"}, as_of="2026-06-05", decision_deadline="2026-06-12")
+    assert not result["valid"]
