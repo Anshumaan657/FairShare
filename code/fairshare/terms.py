@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal, InvalidOperation
+import re
 from typing import Any
 
 
@@ -11,7 +12,32 @@ MONEY_KINDS = {"price_usd", "fee_usd", "unit_value_usd", "incentive_cost_usd", "
 INTEGER_KINDS = {"minimum_outcomes", "max_blocks", "capacity_units", "arm_units", "delivery_days", "reporting_days"}
 DATE_KINDS = {"effective_date", "deadline", "test_date"}
 TEXT_KINDS = {"creative_restriction", "eligibility_restriction", "test_constraint"}
-ALLOWED_KINDS = MONEY_KINDS | INTEGER_KINDS | DATE_KINDS | TEXT_KINDS
+FIXED_OPTION_KIND = "fixed_booking_option"
+TEST_SLOT_KIND = "test_slot_option"
+ALLOWED_KINDS = MONEY_KINDS | INTEGER_KINDS | DATE_KINDS | TEXT_KINDS | {FIXED_OPTION_KIND, TEST_SLOT_KIND}
+
+
+def _number_is_cited(source_text: str, value: Any) -> bool:
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+    if not number.is_finite():
+        return False
+    token = re.escape(format(number.normalize(), "f"))
+    if re.search(rf"(?<!\d){token}(?:\.0+)?(?!\d)", source_text):
+        return True
+    small_numbers = {0: "zero", 1: "one", 2: "two", 3: "three", 4: "four", 5: "five",
+                     6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten", 11: "eleven",
+                     12: "twelve", 13: "thirteen", 14: "fourteen", 15: "fifteen", 16: "sixteen",
+                     17: "seventeen", 18: "eighteen", 19: "nineteen", 20: "twenty"}
+    word = small_numbers.get(int(number), "") if number == number.to_integral_value() else ""
+    return bool(word and word in source_text.lower())
+
+
+def _market_is_cited(market_value: str, source_text: str) -> bool:
+    aliases = [item.strip().lower() for item in re.split(r"[|,]", market_value) if item.strip()]
+    return not aliases or any(alias in source_text.lower() for alias in aliases)
 
 
 def validate_question_terms(
@@ -22,6 +48,10 @@ def validate_question_terms(
     known_scope_ids: set[str],
     as_of: str,
     decision_deadline: str,
+    known_scope_markets: dict[str, str] | None = None,
+    request_source_id: str | None = None,
+    applicable_limit_ids: set[str] | None = None,
+    applicable_limit_links: dict[str, tuple[str, str]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Accept only typed claims whose cited text exists in the available evidence."""
     if not isinstance(terms, list):
@@ -101,6 +131,137 @@ def validate_question_terms(
                 if not isinstance(effect, str) or effect not in {"exclude", "note"}:
                     issues.append("restriction effect must be exclude or note")
                 normalized["effect"] = effect
+        elif kind == FIXED_OPTION_KIND:
+            question = sources.get(str(source_id), "")
+            value = term.get("value")
+            if source_id not in sources or not isinstance(value, dict):
+                issues.append("fixed booking option must be a structured object from available evidence")
+            if request_source_id is not None and source_id != request_source_id:
+                issues.append("fixed booking option must cite the request source ID")
+            if source_id not in sources or not re.search(r"\bfixed\b", question, re.I) or not re.search(r"\b(?:cannot|can't|may not)\s+be\s+prorat", question, re.I):
+                issues.append("request does not explicitly define fixed non-proratable booking alternatives")
+            if isinstance(value, dict):
+                label = value.get("label")
+                allocations = value.get("allocations")
+                if not isinstance(label, str) or not label.strip() or (isinstance(source_text, str) and label not in source_text):
+                    issues.append("option label must be supported by its exact source text")
+                if not isinstance(allocations, list) or not 1 <= len(allocations) <= 8:
+                    issues.append("fixed option must contain one through eight placements")
+                    allocations = []
+                clean_allocations = []
+                for placement in allocations:
+                    if not isinstance(placement, dict):
+                        issues.append("fixed option placement must be an object")
+                        continue
+                    ad = placement.get("ad_id")
+                    scope = placement.get("scope_id")
+                    market = (known_scope_markets or {}).get(str(scope), "")
+                    allocation_source = placement.get("allocation_source_text")
+                    secondary_source = placement.get("secondary_source_text")
+                    request_source = sources.get(str(source_id), "")
+                    if not isinstance(allocation_source, str) or allocation_source not in request_source:
+                        issues.append("allocation_source_text must be an exact substring of the request")
+                    if not isinstance(secondary_source, str) or secondary_source not in request_source:
+                        issues.append("secondary_source_text must be an exact substring of the request")
+                    if not isinstance(ad, str) or ad not in known_ad_ids or ad not in str(allocation_source or ""):
+                        issues.append("fixed option ad ID must be known and cited in allocation source text")
+                    if not isinstance(scope, str) or scope not in known_scope_ids or not market or not _market_is_cited(market, str(allocation_source or "")) or not _market_is_cited(market, str(secondary_source or "")):
+                        issues.append("fixed option scope market must be cited in allocation and secondary source text")
+                    try:
+                        spend = Decimal(str(placement.get("spend_usd")))
+                        if not spend.is_finite() or spend <= 0:
+                            raise InvalidOperation
+                    except (InvalidOperation, TypeError, ValueError):
+                        spend = Decimal("-1")
+                        issues.append("fixed option spend must be positive finite USD")
+                    counts = {}
+                    for key in ("primary_outcomes", "secondary_numerator", "secondary_denominator"):
+                        raw = placement.get(key)
+                        try:
+                            count = Decimal(str(raw))
+                            if isinstance(raw, bool) or not count.is_finite() or count < 0 or count != count.to_integral_value():
+                                raise InvalidOperation
+                            counts[key] = int(count)
+                        except (InvalidOperation, TypeError, ValueError):
+                            counts[key] = -1
+                            issues.append(f"{key} must be a non-negative integer")
+                    if counts.get("secondary_denominator", 0) <= 0:
+                        issues.append("fixed option requires a positive secondary denominator")
+                    if not _number_is_cited(str(allocation_source or ""), spend) or not _number_is_cited(str(allocation_source or ""), counts.get("primary_outcomes", -1)):
+                        issues.append("fixed option spend/outcome values are not present in allocation source text")
+                    if not _number_is_cited(str(secondary_source or ""), counts.get("secondary_numerator", -1)) or not _number_is_cited(str(secondary_source or ""), counts.get("secondary_denominator", -1)):
+                        issues.append("fixed option secondary counts are not present in secondary source text")
+                    clean_allocations.append({"ad_id": ad, "scope_id": scope,
+                                              "spend_usd": str(spend), **counts,
+                                              "allocation_source_text": allocation_source,
+                                              "secondary_source_text": secondary_source})
+                normalized["value"] = {"label": label, "allocations": clean_allocations}
+        elif kind == TEST_SLOT_KIND:
+            value = term.get("value")
+            if not isinstance(value, dict):
+                issues.append("test slot option must be a structured object")
+            else:
+                fields = ("label", "ad_id", "scope_id", "price_usd", "minimum_per_arm",
+                          "capacity_per_arm", "delivery_per_arm_per_day", "start_date", "review_days")
+                clean = {key: value.get(key) for key in fields}
+                if not isinstance(clean["label"], str) or not clean["label"].strip() or clean["label"] not in str(source_text or ""):
+                    issues.append("test slot label must appear in quoted source text")
+                if source_id == request_source_id:
+                    source_kind = "request"
+                elif applicable_limit_ids is not None and source_id in applicable_limit_ids:
+                    source_kind = "current_ad_limit"
+                else:
+                    source_kind = "invalid"
+                    issues.append("test slot must cite the request or a currently applicable ad-limit record")
+                ad = clean["ad_id"]
+                scope = clean["scope_id"]
+                if ad not in known_ad_ids or (source_kind == "request" and ad not in str(source_text or "")):
+                    issues.append("test slot ad ID must be known and appear in quoted source text")
+                if scope not in known_scope_ids:
+                    issues.append("test slot scope ID is not present in this case")
+                elif source_kind == "current_ad_limit" and (applicable_limit_links or {}).get(str(source_id)) != (ad, scope):
+                    issues.append("test slot ad/scope must match its cited current ad-limit record")
+                else:
+                    market = (known_scope_markets or {}).get(str(scope), "")
+                    if market and not _market_is_cited(market, str(source_text or "")):
+                        issues.append("test slot market must appear in quoted source text")
+                numeric_fields = ("price_usd", "minimum_per_arm", "capacity_per_arm",
+                                  "delivery_per_arm_per_day", "review_days")
+                cited_record = sources.get(str(source_id), "")
+                for field in numeric_fields:
+                    raw = clean[field]
+                    try:
+                        number = Decimal(str(raw))
+                        if isinstance(raw, bool) or not number.is_finite() or number < 0:
+                            raise InvalidOperation
+                        is_money = field == "price_usd"
+                        if is_money and number <= 0:
+                            raise InvalidOperation
+                        if not is_money and number != number.to_integral_value():
+                            raise InvalidOperation
+                        clean[field] = str(number) if is_money else int(number)
+                        support_text = cited_record if field == "review_days" else str(source_text or "")
+                        if not _number_is_cited(support_text, number):
+                            issues.append(f"test slot {field} is not supported by quoted source text")
+                    except (InvalidOperation, TypeError, ValueError):
+                        issues.append(f"test slot {field} has an invalid value")
+                try:
+                    start = date.fromisoformat(str(clean["start_date"]))
+                    if start < as_of_date:
+                        issues.append("test slot start date precedes the decision cutoff")
+                    month_name = start.strftime("%B")
+                    if not re.search(rf"\b{month_name}\s+{start.day}(?:st|nd|rd|th)?\b", cited_record, re.I):
+                        if not re.search(rf"\b{start.isoformat()}\b", cited_record):
+                            issues.append("test slot start date is not supported by quoted source text")
+                    clean["start_date"] = start.isoformat()
+                except (TypeError, ValueError):
+                    issues.append("test slot start_date must be ISO YYYY-MM-DD")
+                if not clean.get("minimum_per_arm") or not clean.get("capacity_per_arm") or not clean.get("delivery_per_arm_per_day"):
+                    issues.append("test slot minimum, capacity, and delivery rate must be positive")
+                if clean.get("capacity_per_arm", 0) < clean.get("minimum_per_arm", 0):
+                    # Keep this as a valid but infeasible option; Python reports the reason.
+                    pass
+                normalized["value"] = clean
         ad_id = term.get("ad_id")
         if ad_id is not None and (not isinstance(ad_id, str) or ad_id not in known_ad_ids):
             issues.append("ad_id is not present in this case evidence")

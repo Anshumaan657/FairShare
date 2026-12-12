@@ -14,11 +14,11 @@ from typing import Any
 
 from fairshare.agent import CampaignAgent, SYSTEM_PROMPT
 from fairshare.planning import create_plan
-from fairshare.provider import ModelProvider, OpenAICompatibleProvider
+from fairshare.provider import DailyQuotaExceeded, ModelProvider, OpenAICompatibleProvider
 from fairshare.scorer import OUTPUT_FIELDS
 from fairshare.store import EvidenceStore
 from fairshare.tools import CaseToolset
-from fairshare.tracing import usage_from_trace
+from fairshare.tracing import TraceWriter, usage_from_trace
 
 
 def _json(value: Any) -> str:
@@ -117,6 +117,7 @@ def run_requests(
     rows: list[dict[str, Any]] = []
     failed: list[dict[str, str]] = []
     resumed = 0
+    stopped_for_quota = False
     for request in requests:
         evidence = store.get_case_evidence(request["case_id"], samples=samples)
         if evidence is None:
@@ -148,7 +149,16 @@ def run_requests(
                             max_case_cost_usd=max_case_cost_usd,
                         ).run()
                         terms = list(agent_result.valid_terms)
+                    else:
+                        TraceWriter(traces, request["case_id"]).append(
+                            "case_start", case_id=request["case_id"], mode="no-model",
+                            reason="provider_disabled_by_run_configuration",
+                        )
                     row = create_plan(evidence, terms, agent_result)
+                except DailyQuotaExceeded as exc:
+                    row = _fallback_row(request, "daily_quota_exhausted")
+                    failed.append({"case_id": request["case_id"], "error": "DailyQuotaExceeded"})
+                    stopped_for_quota = True
                 except Exception as exc:
                     row = _fallback_row(request, type(exc).__name__)
                     failed.append({"case_id": request["case_id"], "error": type(exc).__name__})
@@ -165,10 +175,13 @@ def run_requests(
                         os.unlink(temporary)
         rows.append(row)
         _write_output(output, rows)
+        if stopped_for_quota:
+            break
     usage = usage_from_trace(traces) if traces.exists() else {"models": [], "total_calls": 0, "input_tokens": 0,
                                                               "output_tokens": 0, "estimated_cost_usd": 0.0}
     return {"requests": len(requests), "completed": len(rows), "failed": failed, "resumed": resumed,
-            "usage": usage, "output": str(output), "trace_dir": str(traces), "checkpoint_dir": str(checkpoints)}
+            "no_model_cases": [row["case_id"] for row in requests] if provider is None else [],
+            "stopped_for_quota": stopped_for_quota, "usage": usage, "output": str(output), "trace_dir": str(traces), "checkpoint_dir": str(checkpoints)}
 
 
 def main() -> None:
@@ -180,9 +193,9 @@ def main() -> None:
     parser.add_argument("--output", type=Path, help="Output CSV path; defaults to repo-root/output.csv.")
     parser.add_argument("--trace-dir", type=Path, help="Trace directory; defaults to code/traces.")
     parser.add_argument("--checkpoint-dir", type=Path, help="Checkpoint directory; defaults to code/.checkpoints.")
-    parser.add_argument("--no-model", action="store_true", help="Build a deterministic evidence baseline without paid calls.")
+    parser.add_argument("--no-model", action="store_true", help="Build a deterministic evidence baseline without provider calls.")
     parser.add_argument("--no-resume", action="store_true", help="Ignore previously completed compatible checkpoints.")
-    parser.add_argument("--max-case-cost-usd", type=float, help="Maximum estimated model cost per case; requires configured token prices.")
+    parser.add_argument("--max-case-cost-usd", type=float, help="Maximum estimated model cost per case (use 0 for the verified free-tier model).")
     parser.add_argument("--confirm-full-run", action="store_true", help="Confirm that the 500-request cost was reviewed before starting.")
     args = parser.parse_args()
     case_ids = [value.strip() for value in args.case_ids.split(",") if value.strip()] if args.case_ids else None
@@ -191,13 +204,13 @@ def main() -> None:
     if case_ids and len(set(case_ids)) != len(case_ids):
         parser.error("--case-ids cannot contain duplicates")
     if not args.no_model and args.max_case_cost_usd is None:
-        parser.error("paid model runs require --max-case-cost-usd")
+        parser.error("model runs require --max-case-cost-usd (use 0 for free-tier-only Gemini)")
     full_run = not args.samples and not case_ids and (args.limit is None or args.limit >= 500)
     if (full_run or (case_ids is not None and len(case_ids) >= 500)) and not args.confirm_full_run:
         parser.error("full scored run requires --confirm-full-run after its cost review")
     provider = None if args.no_model else OpenAICompatibleProvider.from_env(args.repo_root.resolve() / ".env")
     if provider is not None and (provider.input_cost_per_million_usd is None or provider.output_cost_per_million_usd is None):
-        parser.error("paid model runs require FAIRSHARE_INPUT_COST_PER_MILLION_USD and FAIRSHARE_OUTPUT_COST_PER_MILLION_USD")
+        parser.error("model runs require FAIRSHARE_INPUT_COST_PER_MILLION_USD and FAIRSHARE_OUTPUT_COST_PER_MILLION_USD; use 0 for verified free-tier Gemini")
     result = run_requests(args.repo_root, provider=provider, samples=args.samples, limit=args.limit,
                           output_path=args.output, trace_dir=args.trace_dir, checkpoint_dir=args.checkpoint_dir,
                           resume=not args.no_resume, max_case_cost_usd=args.max_case_cost_usd, case_ids=case_ids)
