@@ -73,3 +73,11 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** Add a standard-library packaging command that takes the full-run trace directory explicitly, validates 500 output rows plus 500 evaluator verdicts and usage reporting, and archives only code deliverables with generated traces under `traces/`. Exclude local config, caches, checkpoints, build artifacts, and nested archives.
 - **Alternatives rejected and why:** A broad recursive archive can leak `.env`, temporary artifacts, or dataset files. Manual ZIP selection is easy to get wrong under the deadline.
 - **Consequences:** Packaging fails visibly when required run artifacts are missing and produces a code ZIP with the repository's prescribed internal paths.
+
+## 2026-12-12T20:18:51+05:30 — Typed effect for model-extracted restrictions
+
+- **Status:** Accepted
+- **Context:** Request and creative text can state question-specific placement or creative restrictions. Exact source citations alone do not let deterministic planning know whether a cited string excludes an ad or is descriptive.
+- **Decision:** Preserve a validated `effect` on extracted restriction terms with only `exclude` or `note`. The model links exclusions to evidenced ad/scope IDs; deterministic planning applies only linked exclusions and surfaces unlinked restrictions as warnings. All effects remain grounded in exact source text and source IDs.
+- **Alternatives rejected and why:** Inferring exclusion from free-form text in Python is brittle. Letting model prose directly suppress or allocate placements bypasses a validated interface.
+- **Consequences:** Question-specific exclusions can affect eligibility while descriptive restrictions remain visible; ambiguous unlinked terms cannot silently zero a placement.

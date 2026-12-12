@@ -62,6 +62,17 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
     metrics_rows: list[dict[str, Any]] = []
     refs: dict[str, str] = {request["case_id"]: "Request question, goal, and decision cutoff."}
     warnings: list[str] = []
+    excluded_pairs: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for term in valid_terms:
+        if term.get("kind") not in {"eligibility_restriction", "creative_restriction"} or term.get("effect") != "exclude":
+            continue
+        matches = [pair for pair in deliveries_by_pair
+                   if (term.get("ad_id") is None or pair[0] == term["ad_id"])
+                   and (term.get("scope_id") is None or pair[1] == term["scope_id"])]
+        if not matches:
+            warnings.append(f"Restriction from {term.get('source_id')} could not be linked to an evidenced placement; it was not applied.")
+        for pair in matches:
+            excluded_pairs[pair].append(term)
     all_limits: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for limit in evidence["ad_limits"]:
         all_limits[(limit["ad_id"], limit["scope_id"])].append(limit)
@@ -113,6 +124,10 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
         max_blocks_term = (_term_for(terms, kind="max_blocks", source_id=limit_id, ad_id=ad_id, scope_id=scope_id) if limit_id else None)
         max_blocks_term = max_blocks_term or _term_for(terms, kind="max_blocks", source_id=request["case_id"], ad_id=ad_id, scope_id=scope_id)
         primary_status = aggregate.primary.status
+        if (ad_id, scope_id) in excluded_pairs:
+            for term in excluded_pairs[(ad_id, scope_id)]:
+                warnings.append(f"Excluded {ad_id}@{scope_id} by validated {term['kind']} from {term['source_id']}.")
+            continue
         candidates.append(Candidate(
             ad_id=ad_id, scope_id=scope_id, spend_usd=aggregate.spend_usd,
             qualifying_outcomes=aggregate.qualifying_outcomes, secondary_value=aggregate.secondary.value,

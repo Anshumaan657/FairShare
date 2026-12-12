@@ -51,7 +51,7 @@ def validate_question_terms(
         elif isinstance(source_id, str) and source_id in sources and source_text not in sources[source_id]:
             issues.append("source_text is not an exact substring of the cited source")
 
-        normalized: dict[str, Any] = {key: term.get(key) for key in ("kind", "source_id", "source_text", "ad_id", "scope_id", "unit", "value") if key in term}
+        normalized: dict[str, Any] = {key: term.get(key) for key in ("kind", "source_id", "source_text", "ad_id", "scope_id", "unit", "value", "effect") if key in term}
         if kind in MONEY_KINDS:
             try:
                 value = Decimal(str(term.get("value")))
@@ -96,6 +96,11 @@ def validate_question_terms(
             value = term.get("value")
             if not isinstance(value, str) or not value.strip():
                 issues.append("text term value is required")
+            effect = term.get("effect", "note")
+            if kind in {"eligibility_restriction", "creative_restriction"}:
+                if not isinstance(effect, str) or effect not in {"exclude", "note"}:
+                    issues.append("restriction effect must be exclude or note")
+                normalized["effect"] = effect
         ad_id = term.get("ad_id")
         if ad_id is not None and (not isinstance(ad_id, str) or ad_id not in known_ad_ids):
             issues.append("ad_id is not present in this case evidence")
