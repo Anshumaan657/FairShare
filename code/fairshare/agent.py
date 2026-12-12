@@ -27,7 +27,9 @@ class AgentResult:
     valid_terms: tuple[dict[str, Any], ...]
     rejected_terms: tuple[dict[str, Any], ...]
     creative_recommendations: tuple[dict[str, Any], ...]
+    rejected_creative: tuple[dict[str, Any], ...]
     comparisons: tuple[dict[str, Any], ...]
+    rejected_comparisons: tuple[dict[str, Any], ...]
     evidence_source_ids: tuple[str, ...]
     rationale: str
     turns: int
@@ -223,7 +225,9 @@ class CampaignAgent:
                 valid_terms=tuple(validated["valid"]),
                 rejected_terms=tuple(validated["rejected"]),
                 creative_recommendations=tuple(creative),
+                rejected_creative=tuple(rejected_creative),
                 comparisons=tuple(comparisons),
+                rejected_comparisons=tuple(rejected_comparisons),
                 evidence_source_ids=accepted_evidence,
                 rationale=rationale,
                 turns=turn,

@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 from fairshare.planning import create_plan
 from fairshare.store import EvidenceStore
@@ -18,3 +19,15 @@ def test_case26_full_plan_preserves_separate_ad_and_scope_caps():
     }
     assert result["unallocated_budget_usd"] == "0.00"
     assert result["_warnings"] == []
+
+
+def test_rejected_model_claims_are_visible_in_plan_warnings():
+    evidence = EvidenceStore(ROOT).get_case_evidence("case_26", samples=True)
+    agent_result = SimpleNamespace(
+        rationale="", valid_terms=(), rejected_terms=({"reason": "source text was not exact"},),
+        creative_recommendations=(), rejected_creative=(), comparisons=(), rejected_comparisons=(),
+        evidence_source_ids=(),
+    )
+    result = create_plan(evidence, [], agent_result)
+    assert any("Rejected model term" in warning for warning in result["_warnings"])
+    assert any("exact" in ref["detail"] for ref in result["evidence_refs_json"])

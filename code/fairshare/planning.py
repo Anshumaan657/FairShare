@@ -157,6 +157,12 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
     for term in valid_terms:
         refs[term["source_id"]] = f"Validated question/evidence term {term['kind']}={term['value']} {term.get('unit', '')}; source text: {term['source_text']}"
     if agent_result:
+        for group, rejected in (("term", agent_result.rejected_terms),
+                                ("creative recommendation", agent_result.rejected_creative),
+                                ("comparison", agent_result.rejected_comparisons)):
+            for item in rejected:
+                detail = str(item.get("reason", "failed validation"))[:300]
+                warnings.append(f"Rejected model {group}: {detail}")
         for source_id in agent_result.evidence_source_ids:
             refs.setdefault(source_id, "Cited by the model as support for its explanation.")
         for item in list(agent_result.creative_recommendations) + list(agent_result.comparisons):
