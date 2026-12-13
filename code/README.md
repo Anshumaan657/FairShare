@@ -1,63 +1,90 @@
 # FairShare
 
-FairShare uses a bounded language-model agent to parse question terms, select case-pinned evidence tools, inspect relevant creatives, and explain a recommendation. Python computes metrics, resolves applicable ad revisions, enforces independent ad and scope caps, allocates budget, and validates the CSV. When a request explicitly states fixed non-proratable booking alternatives, the model extracts source-quoted option data and Python validates and ranks complete options under budget, current caps, and combined secondary limits.
+FairShare helps a marketing team decide which ads and placements should receive a client's remaining budget. It uses the brief and evidence available on each request's `as_of` date, respects eligibility and spending limits, and leaves money unallocated when the evidence does not support spending it.
 
-Completed comparisons are retrieved with both arms and their design fields. The agent reports an element-level result only when the comparison isolates that element; otherwise it describes the full-ad result or proposes a controlled follow-up with a primary/secondary decision rule. The evaluator recomputes supported metrics and verifies citations, eligibility, caps, budget reconciliation, and secondary limits, then can ask an LLM judge to review evidence support and comparison reasoning. Judge output is advisory alongside deterministic checks.
+## How it works
 
-## Run
+Gemini reads the request, identifies question-specific terms, inspects relevant creative when that could change the plan, and explains comparisons or follow-up tests. Python retrieves and dates the evidence, calculates metrics, chooses applicable ad-limit revisions, checks eligibility, applies ad and shared-scope caps, allocates budget, and validates the final plan and CSV. Model suggestions cannot override those code checks.
 
-Requires Python 3.10+, `certifi` for verified TLS trust roots, and `pytest` for tests.
-
-```bash
-python3 -m pip install -r code/requirements.txt
-python3 -m pytest -c code/pytest.ini code/tests/unit code/tests/integration -q
-python3 code/main.py --samples --no-model --output code/.cache/sample-baseline.csv
-python3 code/evaluation/main.py --score-samples --sample-source no-model-baseline --output code/.cache/sample-baseline.csv
+```text
+CSV request + local databases/media
+                 |
+                 v
+Python evidence retrieval, as_of filtering, metrics and cap checks
+                 |
+                 v
+Gemini: parse terms, inspect relevant creative, explain evidence / tests
+                 |
+                 v
+Python allocation + validation + checkpoint/trace  ---> output.csv
+                 |
+                 v
+Evaluator: deterministic checks + optional Gemini judge
 ```
 
-FairShare uses Google's OpenAI-compatible endpoint and verified free-tier `gemini-3.5-flash-lite`. The model page lists image/video/audio/PDF inputs, function calling, and free-of-charge free-tier input/output. The key's `/models` response included this model. Google assigns RPM/TPM/RPD by project; configure exact values from AI Studio in `FAIRSHARE_RPM`, `FAIRSHARE_TPM`, and `FAIRSHARE_RPD`, or leave blank (no quota is guessed). Local limits persist under `.cache/`, and transient 429s use bounded retries. Keep billing disabled and both token cost values at `0`.
+## Setup
 
-The 70 model IDs returned for the configured key are listed in [`evaluation/gemini_models.md`](evaluation/gemini_models.md); access does not imply free-tier eligibility. Run `python3 code/compatibility_smoke.py` for a live two-request image/tool/JSON/signature check. It records actual usage in an ignored trace directory and makes no paid calls.
-
-Run the dynamically selected cost-free pilot in order:
+Requires Python 3.10 or newer. Runtime dependency: `certifi` (listed in `requirements.txt`). Install `pytest` as a development dependency to run tests.
 
 ```bash
-python3 code/evaluation/run_pilot.py two
-python3 code/evaluation/run_pilot.py ten
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -r code/requirements.txt pytest
+cp code/.env.example .env
 ```
 
-The ten-case selection includes at least four questions with explicit test-slot requirements and spans all request objectives. Each stage writes actual per-case agent/judge usage, traces, checkpoints, output, evaluation, and a 500-case token/request projection under ignored `code/.cache/` and `code/traces/` paths. Review the ten-case report and confirmed AI Studio quota before starting any 500-case run.
+Set `FAIRSHARE_API_KEY` in the repository-root `.env`; keep the key private. The template configures the Gemini OpenAI-compatible endpoint and model, zero input/output token prices, local request throttles (`FAIRSHARE_RPM`, `FAIRSHARE_TPM`, `FAIRSHARE_RPD`), retry limit, and local usage file. Do not put real credentials in this README, source control, or traces. The configured free-tier model and provider quotas can change; check current Google AI Studio access before running.
 
-Each stage defaults to a stable run directory so rerunning resumes checkpoints; pass `--run-id <name>` to isolate a fresh measurement while retaining prior traces.
+## Commands
 
-Copy `code/.env.example` to repository-root `.env`, set only `FAIRSHARE_API_KEY`, and keep other free-tier values. Never put credentials in chat, source control, or traces. A targeted free-tier pilot uses `--case-ids <comma-separated-scored-ids> --max-case-cost-usd 0 --trace-dir code/traces/pilot`. Run its checks and optional judge separately with `code/evaluation/main.py --case-ids <same-ids> --llm-judge --judge-case-cost-cap-usd 0 --trace-dir code/traces/pilot --evaluation-dir code/.cache/pilot-evaluation`. Reuse the same trace and checkpoint directories when resuming.
+Run one scored case with the model. Replace the example ID as needed; use a fresh trace/checkpoint directory for an isolated run.
 
-The full scored run uses the confirmed free-tier Gemini provider, with billing disabled and local quota limits configured. Successful cases resume from compatible checkpoints; failed cases are retried on the next invocation:
+```bash
+python3 code/main.py --case-ids case_52 --max-case-cost-usd 0 \
+  --output code/.cache/pilot/output.csv \
+  --trace-dir code/traces/pilot \
+  --checkpoint-dir code/.cache/pilot/checkpoints
+```
+
+Run all scored requests with the resumable controller. It orders difficult cases first, checkpoints each case, judges in groups of up to five, and stops at configured quota or failure boundaries. Run the same command again to resume; compatible successful checkpoints are reused.
 
 ```bash
 python3 code/resume_full_run.py
 ```
 
-The controller uses the frozen provider manifest, resumes successful checkpoints, puts unresolved question-specific terms first, judges up to five cases per request, reports after the first 25 new cases, and stops at its quota-safe boundary or configured retry/failure limits. Re-run the same command after quota reset to continue. Deterministic evidence, arithmetic, eligibility, cap, budget, and secondary-limit checks always run. The 37-sample scorer reports every field-level mismatch in `evaluation/sample_mismatches.md`.
-
-If the quota or deadline leaves requests without model output, generate a separate deterministic fallback without a provider call and assemble the complete result programmatically:
+Evaluate the saved full-run output and reuse genuine saved judge verdicts. This command makes no model calls; without saved verdicts, unjudged cases remain clearly labeled.
 
 ```bash
-python3 code/main.py --no-model --no-resume --output code/.cache/fallback-current/output.csv --trace-dir code/.cache/fallback-current/traces --checkpoint-dir code/.cache/fallback-current/checkpoints
-PYTHONPATH=code python3 code/assemble_results.py --model-output output.csv --fallback-output code/.cache/fallback-current/output.csv --trace-dir code/traces/full-run --fallback-trace-dir code/.cache/fallback-current/traces --output output.csv --provenance code/.cache/final/output_provenance.json
-PYTHONPATH=code python3 code/evaluation/main.py --output output.csv --trace-dir code/traces/full-run --evaluation-dir code/evaluation/final --reuse-saved-judges
+python3 code/evaluation/main.py --output output.csv \
+  --trace-dir code/traces/full-run \
+  --evaluation-dir code/evaluation \
+  --reuse-saved-judges
 ```
 
-The assembler keeps valid model rows, fills missing IDs from the fallback, imports their no-model traces, and records source and verdict status in the provenance file. The evaluator reports genuine LLM judgments separately from deterministic code-only cases. Never describe a fallback row as model-run or LLM-judged. The fallback cannot extract question-specific test terms or inspect media, so those cases should be prioritized for a model run; if quota prevents it, the report retains their no-model/unjudged labels and deterministic checks.
-
-After the approved 500-case run and LLM-judge evaluation pass, package the code, reports, and traces with:
+Run unit and integration tests (model calls are mocked in tests), or package the full submission from the repository root:
 
 ```bash
+python3 -m pytest -c code/pytest.ini code/tests/unit code/tests/integration -q
 python3 code/package_submission.py --trace-dir code/traces/full-run
 ```
 
-The packager checks the 500-row schema, one per-case LLM-judged or clearly labeled code-only verdict, usage report, 37/37 sample score, and trace count. `--allow-partial` is only for a preflight package and is not a submission. It excludes local secrets, caches, checkpoints, datasets, and nested ZIPs.
+The package command writes `code.zip` at the repository root and validates the run artifacts before packaging. Use `python3 code/main.py --help`, `python3 code/evaluation/main.py --help`, or `python3 code/package_submission.py --help` to see all supported options.
 
-## Reproducibility
+## Comparisons and proposed tests
 
-The output and evaluator use evidence available at each request's `as_of`. Model name, prompt, evidence, and decision version determine checkpoint compatibility. Resume from the same checkpoint and trace directories; wording and visual interpretation can vary. The first prompt includes precomputed case evidence, and the complete Gemini assistant turn is retained so thought signatures survive tool rounds. A local daily cap or provider daily quota stops cleanly; successful checkpoints are reused, and quota-skipped judge cases remain unjudged.
+FairShare retrieves completed A/B comparisons with their arms and design details. It only attributes a result to a changed element when the comparison isolates that element. If assignment, audience, timing, or another factor is confounded, it describes the observed whole-ad result and proposes a controlled follow-up instead of claiming a causal lift. A proposed test includes a decision metric and a guard metric when the evidence supports them; Python checks that any extracted price, timing, or slot requirement is grounded in source text and fits the budget and limits. A proposal is not reported as a completed experiment or as proven lift.
+
+## Evaluation and verified results
+
+The evaluator first runs code checks: request coverage and schema, cited evidence, dates, metrics, eligibility, ad and scope caps, budget reconciliation, and protected metric limits. It then records one verdict per scored case from an LLM judge, normally sending up to five cases in each request. A malformed batch is retried once; if it still cannot be parsed, cases are judged individually. Attempts and retries are included in usage reporting. Saved verdicts can be reused without calls.
+
+The final reports record **500/500 scored requests with valid model output and genuine LLM judgments; 500 passed and 0 failed**. The recorded run used 761 model calls, 762 request attempts, 113 judge attempts, one judge-parse retry, no provider retries, and $0 estimated token cost. The sample scorer matched **37/37** worked plans on funded options, amounts, leftover budget, and key metrics; that run is explicitly labeled a **no-model baseline**. See [`evaluation/evaluation.md`](evaluation/evaluation.md), [`evaluation/usage_report.md`](evaluation/usage_report.md), and [`evaluation/sample_mismatches.md`](evaluation/sample_mismatches.md) for the reports.
+
+## Limitations and reproducibility
+
+- The LLM judge uses the same Gemini model as the agent, so its errors and preferences may be correlated; a passing judge result is not independent proof of correctness.
+- The 37 worked samples informed and tuned allocation rules. Their 37/37 match is useful regression coverage, not an independent measure of generalization.
+- Model wording and creative interpretation can vary. Checkpoints are tied to the model, prompt, evidence, and decision version; changing those inputs may require rerunning affected cases.
+- A/B evidence may not isolate one creative change. In those cases FairShare avoids attributing element-level lift and recommends a clean test where possible.
+- Data and media are limited to the supplied snapshot and its synthetic reports. Pending or late evidence is excluded at the decision date; unsupported spending stays unallocated.
+- Gemini free-tier availability and project quotas can change. The local throttle and checkpoints help with limits and recovery but cannot guarantee provider availability or completion in one quota window.
