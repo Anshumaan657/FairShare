@@ -1,5 +1,6 @@
 from fairshare.allocator import Candidate
-from fairshare.planning import (_explicit_allocation_claim_conflicts, _primary_metric_claim_conflicts,
+from fairshare.planning import (_assignment_audit_limitations, _explicit_allocation_claim_conflicts,
+                               _is_explicit_render_clearance, _primary_metric_claim_conflicts,
                                create_plan, select_applicable_limit)
 
 
@@ -110,6 +111,32 @@ def test_selection_claim_conflicts_when_every_candidate_is_excluded_and_budget_i
     assert _explicit_allocation_claim_conflicts(rationale, [], [])
     assert _primary_metric_claim_conflicts(rationale, [], "cost_per_outcome", [])
     assert not _explicit_allocation_claim_conflicts("Ad 71 is not selected.", [], [])
+
+
+def test_explicit_allowed_render_is_a_clearance_condition():
+    term = {"kind": "creative_restriction", "effect": "note", "source_id": "limit_a",
+            "ad_id": "ad_a", "scope_id": "scope_a",
+            "source_text": "The only cleared render of this image is the upper 76% with caption unchanged."}
+    assert _is_explicit_render_clearance(term)
+    assert not _is_explicit_render_clearance({**term, "source_text": "Artwork showing another address is excluded."})
+    assert not _is_explicit_render_clearance({**term, "scope_id": None})
+
+
+def test_assignment_audit_with_repeat_participants_and_unsigned_key_blocks_lift_claim():
+    evidence = {"ab_tests": [{
+        "comparison_id": "experiment_x", "delivery_id": "delivery_x",
+        "assignment_method": "Repeat shoppers appear in the supplemental list. No cross-list receipt or shopper key has been signed off.",
+        "changed_element": "The caption adds a new opening line.",
+    }]}
+    findings = _assignment_audit_limitations(evidence)
+    assert len(findings) == 1
+    assert findings[0]["comparison_id"] == "experiment_x"
+    assert findings[0]["changed_element"] == "caption line"
+    assert "mutually exclusive" in findings[0]["clean_test"]
+    assert _assignment_audit_limitations({"ab_tests": [{
+        "comparison_id": "clean_experiment", "assignment_method": "Participants were randomized to exclusive arms with a verified join key.",
+        "changed_element": "The caption adds a new opening line.",
+    }]}) == []
 
 
 def test_limit_selector_applies_cutoff_and_reason_status_not_minimum():

@@ -7,6 +7,7 @@ from fairshare.terms import validate_question_terms
 from fairshare.planning import _evaluate_test_slots
 from decimal import Decimal
 from types import SimpleNamespace
+import re
 import pytest
 
 
@@ -33,6 +34,44 @@ def _validated_terms(evidence, raw_terms):
     )
     assert result["rejected"] == []
     return result["valid"]
+
+
+def test_case_52_permitted_render_narrows_linked_artwork_exclusion():
+    evidence = EvidenceStore(ROOT).get_case_evidence("case_52")
+    grouped = defaultdict(list)
+    for row in evidence["ad_limits"]:
+        grouped[(row["ad_id"], row["scope_id"])].append(row)
+    raw_terms = []
+    for rows in grouped.values():
+        limit, _ = select_applicable_limit(rows, as_of=evidence["request"]["as_of"])
+        if not limit:
+            continue
+        sentences = re.split(r"(?<=[.!?])\s+", limit["reason"])
+        clearance = next((text for text in sentences if re.search(r"\bonly\b.{0,80}\bcleared\s+render\b", text, re.I)), None)
+        exclusion = next((text for text in sentences if re.search(r"\bexcluded\b", text, re.I)), None)
+        if clearance and exclusion:
+            raw_terms.extend([
+                {"kind": "creative_restriction", "value": "top 76% height only", "source_id": limit["limit_id"],
+                 "source_text": clearance, "ad_id": limit["ad_id"], "scope_id": limit["scope_id"], "effect": "note"},
+                {"kind": "eligibility_restriction", "value": "exclude other-address artwork", "source_id": limit["limit_id"],
+                 "source_text": exclusion, "ad_id": limit["ad_id"], "scope_id": limit["scope_id"], "effect": "exclude"},
+            ])
+
+    plan = create_plan(evidence, _validated_terms(evidence, raw_terms), None)
+    assert [(item["ad_variant_id"], item["scope"]["scope_id"], item["allocation_usd"])
+            for item in plan["allocations_json"]] == [("ad_71", "scope_191", 150.0)]
+    assert plan["unallocated_budget_usd"] == "0.00"
+    conditions = [item for item in plan["comparisons_json"] if item["kind"] == "creative_clearance_condition"]
+    ad71_condition = next(item for item in conditions if item["ad_id"] == "ad_71")
+    assert ad71_condition["render"] == "top 76% height only"
+    assert "caption and CTA unchanged" in ad71_condition["condition"]
+    assert ad71_condition["narrowed_restrictions"]
+    assert "new caption line's effect can't be isolated" in plan["rationale"]
+    assert "For a clean comparison" in plan["rationale"]
+    assert "caption and CTA unchanged" in plan["rationale"]
+    audit = next(item for item in plan["comparisons_json"] if item["kind"] == "assignment_audit_guard")
+    assert audit["comparison_id"] == "ab-test_52"
+    assert audit["source_ids"] == ["ab-test_52"]
 
 
 def test_pending_treatment_secondary_metric_holds_edit_and_keeps_supported_control():

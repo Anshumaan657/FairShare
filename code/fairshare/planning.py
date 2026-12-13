@@ -343,6 +343,48 @@ def _single_reservation(terms: list[dict[str, Any]]) -> bool:
     return any(term.get("kind") == "single_reservation_only" and term.get("value") is True for term in terms)
 
 
+def _is_explicit_render_clearance(term: dict[str, Any]) -> bool:
+    """A linked note for the only cleared render narrows a same-record creative exclusion."""
+    if (term.get("kind") != "creative_restriction" or term.get("effect") != "note"
+            or not term.get("source_id") or not term.get("ad_id") or not term.get("scope_id")):
+        return False
+    source_text = str(term.get("source_text") or "")
+    return bool(re.search(r"\bonly\b.{0,80}\b(?:cleared|approved|permitted)\s+render\b", source_text, re.I))
+
+
+def _assignment_audit_limitations(evidence: dict[str, Any]) -> list[dict[str, Any]]:
+    """Find A/B comparisons whose audit flags repeat participants and an unsigned cross-list key."""
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in evidence.get("ab_tests", []):
+        comparison_id = row.get("comparison_id")
+        if comparison_id:
+            grouped[str(comparison_id)].append(row)
+    limitations = []
+    for comparison_id, rows in grouped.items():
+        methods = [str(row.get("assignment_method") or "") for row in rows]
+        repeat_participants = any(re.search(r"\brepeat\s+(?:shoppers|customers|participants|users)\b", text, re.I)
+                                  for text in methods)
+        unsigned_cross_list_key = any(
+            re.search(r"\bno\b.{0,100}\b(?:cross[- ]list|shopper|receipt|customer)[-\w ]{0,60}\b(?:signed\s+off|approved|verified|matched)\b", text, re.I)
+            for text in methods
+        )
+        if not (repeat_participants and unsigned_cross_list_key):
+            continue
+        changed_elements = [str(row.get("changed_element") or "") for row in rows]
+        changed_caption = any(re.search(r"\bcaption\b.{0,100}\b(?:adds?|changes?|new)\b|\b(?:adds?|changes?)\b.{0,100}\bcaption\b", text, re.I)
+                              for text in changed_elements)
+        source_text = " ".join(dict.fromkeys(text.strip() for text in methods if text.strip()))
+        limitations.append({
+            "comparison_id": comparison_id,
+            "changed_element": "caption line" if changed_caption else "changed creative element",
+            "finding": "The assignment audit records repeat participants and no signed or verified cross-list receipt/shopper key; the effect of the changed element cannot be isolated.",
+            "clean_test": "For a clean comparison, randomize eligible participants into mutually exclusive control and treatment arms, verify one shared receipt/shopper key across lists, and hold the other creative and placement variables fixed.",
+            "source_ids": [comparison_id],
+            "source_text": source_text[:1000],
+        })
+    return limitations
+
+
 def _allocate_fixed_options(options: list[dict[str, Any]], request: dict[str, Any],
                             scopes: dict[str, dict[str, Any]], limits: dict[tuple[str, str], list[dict[str, Any]]],
                             terms: list[dict[str, Any]]) -> tuple[AllocationResult, list[dict[str, Any]], list[str], str | None]:
@@ -547,7 +589,15 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
     metrics_rows: list[dict[str, Any]] = []
     refs: dict[str, str] = {request["case_id"]: "Request question, goal, and decision cutoff."}
     warnings: list[str] = []
+    assignment_audit_flags = _assignment_audit_limitations(evidence)
+    render_conditions = [term for term in valid_terms if _is_explicit_render_clearance(term)]
+    render_condition_links = {
+        (term.get("source_id"), term.get("ad_id"), term.get("scope_id"))
+        for term in render_conditions
+        if term.get("source_id") and term.get("ad_id") and term.get("scope_id")
+    }
     excluded_pairs: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    narrowed_exclusions: list[dict[str, Any]] = []
     for term in valid_terms:
         if term.get("kind") not in {"eligibility_restriction", "creative_restriction"} or term.get("effect") != "exclude":
             continue
@@ -557,6 +607,11 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
         if not matches:
             warnings.append(f"Restriction from {term.get('source_id')} could not be linked to an evidenced placement; it was not applied.")
         for pair in matches:
+            link = (term.get("source_id"), pair[0], pair[1])
+            if link in render_condition_links:
+                narrowed_exclusions.append({"source_id": term.get("source_id"), "ad_id": pair[0],
+                                            "scope_id": pair[1], "restriction": term.get("source_text", "")})
+                continue
             excluded_pairs[pair].append(term)
     all_limits: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for limit in evidence["ad_limits"]:
@@ -677,6 +732,8 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
         refs[ad["ad_id"]] = "Served creative copy and catalog metadata."
     for term in valid_terms:
         refs[term["source_id"]] = f"Validated question/evidence term {term['kind']}={term['value']} {term.get('unit', '')}; source text: {term['source_text']}"
+    for flag in assignment_audit_flags:
+        refs[flag["comparison_id"]] = f"Assignment audit limitation: {flag['source_text']}"
     if agent_result:
         for group, rejected in (("term", agent_result.rejected_terms),
                                 ("creative recommendation", agent_result.rejected_creative),
@@ -752,6 +809,29 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
     creative = list(getattr(agent_result, "creative_recommendations", ())) if agent_result else []
     comparisons = list(getattr(agent_result, "comparisons", ())) if agent_result else []
     comparisons.extend(test_slots)
+    for flag in assignment_audit_flags:
+        comparisons.append({
+            "kind": "assignment_audit_guard",
+            "comparison_id": flag["comparison_id"],
+            "changed_element": flag["changed_element"],
+            "finding": flag["finding"],
+            "clean_test": flag["clean_test"],
+            "source_ids": flag["source_ids"],
+        })
+    for term in render_conditions:
+        linked_restrictions = [item["restriction"] for item in narrowed_exclusions
+                               if (item["source_id"], item["ad_id"], item["scope_id"])
+                               == (term["source_id"], term["ad_id"], term["scope_id"])]
+        comparisons.append({
+            "kind": "creative_clearance_condition",
+            "ad_id": term["ad_id"],
+            "scope_id": term["scope_id"],
+            "render": term["value"],
+            "condition": term["source_text"],
+            "source_ids": [term["source_id"]],
+            "narrowed_restrictions": linked_restrictions,
+            "status": "required",
+        })
     if reservation_comparison:
         comparisons.append(reservation_comparison)
     if rationale_validation:
@@ -818,6 +898,15 @@ def create_plan(evidence: dict[str, Any], valid_terms: list[dict[str, Any]], age
         else:
             rationale = (f"No source-validated test slot can be scheduled. ${allocation.unallocated_budget_usd:.2f} remains unallocated for rollout; "
                          "a current quoted inventory option with arm capacity, timing, and price is needed before scheduling a test.")
+    if assignment_audit_flags:
+        rationale = _computed_primary_metric_rationale(request, allocations, candidates, allocation.unallocated_budget_usd)
+        for flag in assignment_audit_flags:
+            effect = "The new caption line's effect can't be isolated" if flag["changed_element"] == "caption line" else "The changed creative element's effect can't be isolated"
+            rationale += (f" {effect}: the assignment audit records repeat participants and no verified cross-list receipt/shopper key. "
+                          f"{flag['clean_test']}")
+        conditions = list(dict.fromkeys(str(term.get("source_text") or "") for term in render_conditions))
+        if conditions:
+            rationale += " Required to run: " + " ".join(conditions)
     return {
         "case_id": request["case_id"], "allocations_json": allocations,
         "unallocated_budget_usd": f"{allocation.unallocated_budget_usd:.2f}",
