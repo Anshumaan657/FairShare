@@ -43,3 +43,11 @@ def test_assembly_writes_model_and_no_model_fallback_with_truthful_provenance(tm
         provenance_path=root / "provenance.json")
     replayed_events = [json.loads(line) for line in (traces / "case_b.jsonl").read_text().splitlines()]
     assert sum(event.get("event") == "fallback_row_assembled" for event in replayed_events) == 1
+    trace_path = traces / "case_b.jsonl"
+    trace_lines = trace_path.read_text().splitlines()
+    trace_path.write_text("\n".join(trace_lines[:-1]) + "\n", encoding="utf-8")
+    assemble_results(root, model_output=model_output, fallback_output=fallback_output,
+        trace_dir=traces, fallback_trace_dir=fallback_traces, output_csv=root / "output.csv",
+        provenance_path=root / "provenance.json")
+    recovered = [json.loads(line) for line in trace_path.read_text().splitlines()]
+    assert sum(event.get("event") == "case_start" and event.get("mode") == "no-model" for event in recovered) == 1
