@@ -360,3 +360,11 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** Add an explicit `--sample-source` choice to the sample scorer and write that label in the mismatch report. Use `no-model-baseline` for the checked baseline and `model-run` only when the scored sample CSV actually came from model execution.
 - **Alternatives rejected and why:** Leaving provenance out makes a deterministic baseline look like a model-quality result. Inferring it from the output CSV alone is unreliable because the schema does not encode execution mode.
 - **Consequences:** The current 37/37 report explicitly identifies the deterministic no-model baseline; full scored-run provenance remains in per-case traces and usage/evaluation reports.
+
+## 2026-12-13T14:19:09+05:30 — Catch efficiency claims that contradict secondary eligibility
+
+- **Status:** Accepted
+- **Context:** The full-run LLM judge flagged case_209: the rationale said ad_54 was more efficient and satisfied the campaign criteria, although its 77.5% audited share failed the 80% floor and the allocator funded ad_55. The existing rationale checker recognized explicit cost terms but not efficiency wording, so it missed this contradiction.
+- **Decision:** Treat efficiency and efficiently as cost-per-outcome comparison language in the general rationale consistency check. Add a unit regression for the comparative wording and an integration regression using the real case evidence; replay all completed checkpoints and rejudge any changed plan from saved evidence.
+- **Alternatives rejected and why:** Leave the single judge finding as advisory despite customer-facing contradictory copy; or add a case_209-specific phrase/case rule, which would not address the general language gap.
+- **Consequences:** If an efficiency claim endorses an unfunded placement over the eligible funded option, the final rationale is rebuilt from the computed plan. Other allocation behavior and prompts remain unchanged.

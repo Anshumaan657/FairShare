@@ -71,6 +71,22 @@ def test_multi_ad_objective_comparison_catches_claim_that_opposes_cost_ranking()
     assert _primary_metric_claim_conflicts(rationale, candidates, "cost_per_outcome", allocations)
 
 
+def test_efficiency_comparison_respects_secondary_eligibility():
+    candidates = [
+        Candidate(ad_id="ad_54", scope_id="scope_425", spend_usd=425.46, qualifying_outcomes=150,
+                  secondary_value=77.5, secondary_operator=">=", secondary_limit=80),
+        Candidate(ad_id="ad_55", scope_id="scope_425", spend_usd=425.46, qualifying_outcomes=114,
+                  secondary_value=82.5, secondary_operator=">=", secondary_limit=80),
+    ]
+    allocations = [{"ad_variant_id": "ad_55", "scope": {"scope_id": "scope_425"}, "allocation_usd": 130}]
+    assert _primary_metric_claim_conflicts(
+        "Scope_425 uses ad_54 more efficiently than ad_55, satisfying the campaign criteria.",
+        candidates, "cost_per_outcome", allocations)
+    assert not _primary_metric_claim_conflicts(
+        "Ad_55 is more efficient than ad_54 and passes the campaign criteria.",
+        candidates, "cost_per_outcome", allocations)
+
+
 def test_positive_primary_claim_for_unfunded_option_in_funded_scope_is_inconsistent():
     candidates = [
         Candidate(ad_id="ad_41", scope_id="scope_1", spend_usd=100, qualifying_outcomes=108,

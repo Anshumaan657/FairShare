@@ -93,6 +93,20 @@ def test_case_282_replaces_contradictory_model_rationale_with_computed_explanati
     assert any("computed candidate ranking" in row["detail"] for row in plan["evidence_refs_json"])
 
 
+def test_case_209_efficiency_rationale_cannot_override_secondary_limit():
+    evidence = EvidenceStore(ROOT).get_case_evidence("case_209")
+    model_result = SimpleNamespace(
+        rationale="Scope_425 delivers attended qualified token spend demos via ad_54 more efficiently than ad_55, satisfying the campaign criteria.",
+        rejected_terms=(), rejected_creative=(), rejected_comparisons=(), evidence_source_ids=(),
+        creative_recommendations=(), comparisons=(),
+    )
+    plan = create_plan(evidence, [], model_result)
+    assert [(row["ad_variant_id"], row["scope"]["scope_id"]) for row in plan["allocations_json"]] == [("ad_55", "scope_425")]
+    assert "ad_54" not in plan["rationale"]
+    audit = next(row for row in plan["comparisons_json"] if row["kind"] == "rationale_consistency")
+    assert audit["status"] == "corrected"
+
+
 def test_signed_indivisible_reservation_funds_one_block_and_leaves_remainder():
     evidence = EvidenceStore(ROOT).get_case_evidence("case_586")
     terms = _validated_terms(evidence, [{"kind": "single_reservation_only", "value": True, "source_id": "case_586",

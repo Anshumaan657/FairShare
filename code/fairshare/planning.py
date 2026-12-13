@@ -138,7 +138,7 @@ def _primary_metric_claim_conflicts(rationale: str, candidates: list[Candidate],
         return True
     objective_terms = {
         "net_value": re.compile(r"\b(net\s+value|net\s+contribution|contribution|per\s+(?:qualifying\s+)?unit)\b", re.I),
-        "cost_per_outcome": re.compile(r"\b(cost\s+per\s+(?:outcome|conversion)|cost|outperform(?:s|ed|ing)?)\b", re.I),
+        "cost_per_outcome": re.compile(r"\b(cost\s+per\s+(?:outcome|conversion)|cost|efficient(?:ly|cy)|outperform(?:s|ed|ing)?)\b", re.I),
         "max_confirmed_outcomes": re.compile(r"\b(outcomes?|conversions?|downloads?|orders?)\b", re.I),
     }
     high_is_good = objective in {"net_value", "max_confirmed_outcomes"}
