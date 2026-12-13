@@ -32,14 +32,24 @@ Each stage defaults to a stable run directory so rerunning resumes checkpoints; 
 
 Copy `code/.env.example` to repository-root `.env`, set only `FAIRSHARE_API_KEY`, and keep other free-tier values. Never put credentials in chat, source control, or traces. A targeted free-tier pilot uses `--case-ids <comma-separated-scored-ids> --max-case-cost-usd 0 --trace-dir code/traces/pilot`. Run its checks and optional judge separately with `code/evaluation/main.py --case-ids <same-ids> --llm-judge --judge-case-cost-cap-usd 0 --trace-dir code/traces/pilot --evaluation-dir code/.cache/pilot-evaluation`. Reuse the same trace and checkpoint directories when resuming.
 
-The full scored run requires a separately reviewed cost estimate and `--confirm-full-run`. Successful cases resume from compatible checkpoints; failed cases are retried on the next invocation:
+The full scored run uses the confirmed free-tier Gemini provider, with billing disabled and local quota limits configured. Successful cases resume from compatible checkpoints; failed cases are retried on the next invocation:
 
 ```bash
 python3 code/main.py --max-case-cost-usd 0 --confirm-full-run --trace-dir code/traces/full-run
 python3 code/evaluation/main.py --output output.csv --trace-dir code/traces/full-run
 ```
 
-Add `--llm-judge --judge-case-cost-cap-usd 0 --confirm-full-run` to request one additional free-tier judge call per scored case. Deterministic evidence, arithmetic, eligibility, cap, budget, and secondary-limit checks always run. The 37-sample scorer reports every field-level mismatch in `evaluation/sample_mismatches.md`.
+Add `--llm-judge --judge-case-cost-cap-usd 0 --confirm-full-run` to request judge calls. The run controller groups up to five independent case verdicts per request. Deterministic evidence, arithmetic, eligibility, cap, budget, and secondary-limit checks always run. The 37-sample scorer reports every field-level mismatch in `evaluation/sample_mismatches.md`.
+
+If the quota or deadline leaves requests without model output, generate a separate deterministic fallback without a provider call and assemble the complete result programmatically:
+
+```bash
+python3 code/main.py --no-model --no-resume --output code/.cache/fallback-current/output.csv --trace-dir code/.cache/fallback-current/traces --checkpoint-dir code/.cache/fallback-current/checkpoints
+PYTHONPATH=code python3 code/assemble_results.py --model-output output.csv --fallback-output code/.cache/fallback-current/output.csv --trace-dir code/traces/full-run --fallback-trace-dir code/.cache/fallback-current/traces --output output.csv --provenance code/.cache/final/output_provenance.json
+PYTHONPATH=code python3 code/evaluation/main.py --output output.csv --trace-dir code/traces/full-run --evaluation-dir code/evaluation/final --reuse-saved-judges
+```
+
+The assembler keeps valid model rows, fills missing IDs from the fallback, imports their no-model traces, and records source and verdict status in the provenance file. The evaluator reports genuine LLM judgments separately from deterministic code-only cases. Never describe a fallback row as model-run or LLM-judged. The fallback cannot extract question-specific test terms or inspect media, so those cases should be prioritized for a model run; if quota prevents it, the report retains their no-model/unjudged labels and deterministic checks.
 
 After the approved 500-case run and LLM-judge evaluation pass, package the code, reports, and traces with:
 
@@ -47,7 +57,7 @@ After the approved 500-case run and LLM-judge evaluation pass, package the code,
 python3 code/package_submission.py --trace-dir code/traces/full-run
 ```
 
-The packager checks the 500-row schema, complete per-case judge verdicts, usage report, 37/37 sample score, and trace count. It excludes local secrets, caches, checkpoints, datasets, and nested ZIPs.
+The packager checks the 500-row schema, one per-case LLM-judged or clearly labeled code-only verdict, usage report, 37/37 sample score, and trace count. `--allow-partial` is only for a preflight package and is not a submission. It excludes local secrets, caches, checkpoints, datasets, and nested ZIPs.
 
 ## Reproducibility
 
