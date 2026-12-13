@@ -305,3 +305,19 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** Add a generic `rejudge_case_ids` option to the evaluator API and CLI. It bypasses saved verdict reuse only for named IDs included in the requested evaluation set; all new judge requests and links append to existing traces, preserving prior verdicts. Keep default resume behavior unchanged and validate ID-set consistency before calls.
 - **Alternatives rejected and why:** Removing old trace events would violate append-only provenance. Rejudging every case would waste quota. Calling private judge functions outside the supported evaluator would make reporting and output linking less reliable.
 - **Consequences:** The targeted rerun can update the latest genuine verdict per affected case while retaining each original verdict event and trace batch.
+
+## 2026-12-13T09:43:52+05:30 — Validate multi-ad primary-metric claims against computed ranking
+
+- **Status:** Accepted
+- **Context:** Reviewing every completed judge verdict found five additional low-scoring plans where rationale compared multiple ads and recommended or praised a non-selected option. The first rationale guard was incomplete because the primary-metric validator skipped sentences mentioning more than one ad and did not link net-value per-unit comparisons to the ranked placement.
+- **Decision:** Extend the general checker to inspect ad-specific claims within multi-ad sentences, including explicit signed contribution/per-unit comparisons and outcome or cost superiority. Compare the claimed favorable ad with the deterministic objective ranking for its scope. Expand direct action detection to generic phrases such as an ad that "should lead." Keep negation, rejected alternatives, test recommendations, and unrelated descriptions from triggering correction. Add regression tests for each claim shape.
+- **Alternatives rejected and why:** Replacing every multi-ad rationale would discard valid evidence comparisons. Case-specific rules would hardcode answers. No prompt or model change is needed.
+- **Consequences:** The detector can replace rationale with an allocation-based explanation when a multi-ad statement contradicts objective ranking. A complete offline scan of all successful checkpoints will determine additional affected IDs before any further reruns.
+
+## 2026-12-13T10:05:00+05:30 — Require total contribution context for net-value rationale
+
+- **Status:** Accepted
+- **Context:** A low judge verdict can misread a correct total-net-value allocation when rationale cites only signed dollars per qualifying unit. Unit value alone does not determine the objective; historical qualifying volume and spend also matter. Case review showed a total-value sentence is clearer and reduces judge ambiguity.
+- **Decision:** For `net_value` plans, when rationale discusses per-unit value without stating a total/overall/estimated net contribution or net value, replace it with computed allocation wording that states total estimated net contribution. This is a general quality rule and does not depend on case IDs. Preserve explicit evidence comparisons when they also state the total objective metric.
+- **Alternatives rejected and why:** Rewriting only known false-verdict cases would be case-specific. Treating per-unit contribution as the objective would contradict the brief's total contribution objective.
+- **Consequences:** The rationale scan may find additional completed cases requiring regeneration; count and projected requests must be reported before any further rerun.

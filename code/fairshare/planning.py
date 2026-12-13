@@ -27,6 +27,10 @@ def _ad_mentions(sentence: str, candidates: list[Candidate]) -> set[str]:
     return mentions
 
 
+def _normalize_ad_id(value: str) -> str:
+    return re.sub(r"^ad[_ -]?(\d+)$", r"ad_\1", value, flags=re.I).lower()
+
+
 def _explicit_allocation_claim_conflicts(rationale: str, candidates: list[Candidate],
                                         allocations: list[dict[str, Any]] | None) -> bool:
     """Catch direct or comparative recommendations that name an unfunded placement."""
@@ -37,18 +41,19 @@ def _explicit_allocation_claim_conflicts(rationale: str, candidates: list[Candid
         (str(row.get("ad_variant_id")), str((row.get("scope") or {}).get("scope_id")))
         for row in allocations if Decimal(str(row.get("allocation_usd", 0))) > 0
     }
-    ad_pattern = re.compile(r"\b(ad_\d+)\b", re.I)
+    ad_pattern = re.compile(r"\b(ad[_ -]?\d+)\b", re.I)
     scope_pattern = re.compile(r"\b(scope_\d+)\b", re.I)
     action_pattern = re.compile(
         r"\b(fund(?:s|ed|ing)?|allocat(?:e|es|ed|ing)|select(?:s|ed|ing)?|"
         r"choos(?:e|es|en|ing)|recommend(?:s|ed|ing)?|prioriti[sz](?:e|es|ed|ing)|"
-        r"invest(?:s|ed|ing)?|scale(?:s|d|ing)?)\b", re.I)
+        r"invest(?:s|ed|ing)?|scale(?:s|d|ing)?|deploy(?:s|ed|ing)?|renew(?:s|ed|ing)?|run(?:s|ning)?)\b", re.I)
     comparative_endorsement = re.compile(
-        r"\b(features?|matches?|meets?|passes?|lower|better|best|stronger|superior|"
-        r"preferred|uses the required)\b", re.I)
+        r"\b(features?|matches?|uses the required|requires? the .{0,20}creative|"
+        r"approved .{0,20}creative|fits? the .{0,20}placement)\b", re.I)
     negation = re.compile(r"\b(?:not|never|no|avoid|exclude|reject|without|don't|doesn't)\b", re.I)
 
-    def scoped_pair(ad_id: str, sentence: str, ad_start: int) -> tuple[str, str] | None:
+    def scoped_pair(ad_value: str, sentence: str, ad_start: int) -> tuple[str, str] | None:
+        ad_id = _normalize_ad_id(ad_value)
         scopes = list(scope_pattern.finditer(sentence))
         scoped = [(abs(scope.start() - ad_start), scope.group(1)) for scope in scopes
                   if (ad_id, scope.group(1)) in known_pairs]
@@ -76,6 +81,17 @@ def _explicit_allocation_claim_conflicts(rationale: str, candidates: list[Candid
             pair = scoped_pair(target.group(1), sentence, target.start())
             if pair is not None and pair in known_pairs and pair not in funded_pairs:
                 return True
+        for index, ad in enumerate(ads):
+            pair = scoped_pair(ad.group(1), sentence, ad.start())
+            if pair is None or pair not in known_pairs or pair in funded_pairs:
+                continue
+            following = sentence[ad.end():ads[index + 1].start() if index + 1 < len(ads) else len(sentence)]
+            reverse_action = re.search(
+                r"\b(?:(?:is|was|will be|has been|should be)\s+)?(?:selected|funded|chosen|allocated|preferred)\b|"
+                r"\b(?:should|must|would|ought to)\s+(?:lead|win|be funded|be selected|receive spend)\b|"
+                r"\b(?:is|was|will be)\s+recommended for funding\b", following, re.I)
+            if (not is_test_recommendation and not negation.search(following) and reverse_action):
+                return True
 
         # Comparative text can explicitly prefer a secondary/creative benefit
         # even when that ad was not funded. Scope matching keeps the check local.
@@ -85,9 +101,9 @@ def _explicit_allocation_claim_conflicts(rationale: str, candidates: list[Candid
                 if pair is None or pair not in known_pairs or pair in funded_pairs:
                     continue
                 following = sentence[ad.end():ads[index + 1].start() if index + 1 < len(ads) else len(sentence)]
-                if not comparative_endorsement.search(following):
+                if not comparative_endorsement.search(following) or not re.search(r"\b(?:creative|copy|placement|approval|requirement)\b", following, re.I):
                     continue
-                if any((other.group(1), pair[1]) in funded_pairs for other in ads if other is not ad):
+                if any((_normalize_ad_id(other.group(1)), pair[1]) in funded_pairs for other in ads if other is not ad):
                     return True
     return False
 
@@ -98,8 +114,8 @@ def _primary_metric_claim_conflicts(rationale: str, candidates: list[Candidate],
     if _explicit_allocation_claim_conflicts(rationale, candidates, allocations):
         return True
     objective_terms = {
-        "net_value": re.compile(r"\b(net\s+value|net\s+contribution|contribution)\b", re.I),
-        "cost_per_outcome": re.compile(r"\b(cost\s+per\s+(?:outcome|conversion)|cost)\b", re.I),
+        "net_value": re.compile(r"\b(net\s+value|net\s+contribution|contribution|per\s+(?:qualifying\s+)?unit)\b", re.I),
+        "cost_per_outcome": re.compile(r"\b(cost\s+per\s+(?:outcome|conversion)|cost|outperform(?:s|ed|ing)?)\b", re.I),
         "max_confirmed_outcomes": re.compile(r"\b(outcomes?|conversions?|downloads?|orders?)\b", re.I),
     }
     high_is_good = objective in {"net_value", "max_confirmed_outcomes"}
@@ -107,6 +123,10 @@ def _primary_metric_claim_conflicts(rationale: str, candidates: list[Candidate],
                  if high_is_good else re.compile(r"\b(lower|less|better|best|lowest|least)\b", re.I))
     unfavorable = (re.compile(r"\b(weaker|lower|less|worse|smallest|least)\b", re.I)
                    if high_is_good else re.compile(r"\b(higher|more|worse|worst|highest|most)\b", re.I))
+    if objective == "net_value":
+        favorable = re.compile(r"\b(stronger|higher|greater|better|more|best|highest|most|led|leads|outperform(?:s|ed|ing)?)\b", re.I)
+    else:
+        favorable = re.compile(r"\b(lower|less|better|best|lowest|least|led|leads|outperform(?:s|ed|ing)?)\b", re.I)
     metric = objective_terms.get(objective)
     if not metric:
         return False
@@ -120,34 +140,91 @@ def _primary_metric_claim_conflicts(rationale: str, candidates: list[Candidate],
             best_rank_by_scope[candidate.scope_id] = rank
 
     for sentence in re.split(r"(?<=[.!?])\s+", rationale):
-        mentioned = _ad_mentions(sentence, candidates)
-        if len(mentioned) != 1:
+        mentions = list(re.finditer(r"\b(ad[_ -]?\d+)\b", sentence, re.I))
+        candidate_mentions = []
+        for mention in mentions:
+            ad_id = _normalize_ad_id(mention.group(1))
+            if (any(candidate.ad_id.lower() == ad_id for candidate in candidates)
+                    and not (candidate_mentions and _normalize_ad_id(candidate_mentions[-1].group(1)) == ad_id
+                             and mention.start() - candidate_mentions[-1].end() < 40)):
+                candidate_mentions.append(mention)
+        if not candidate_mentions:
             continue
-        ad_id = next(iter(mentioned))
-        if re.search(r"\b(?:selected|funded|chosen|allocated)\b", sentence, re.I):
-            funded_ads = {str(row.get("ad_variant_id")) for row in (allocations or [])}
-            selected_negated = bool(re.search(r"\b(?:not|never)\s+(?:selected|funded|chosen|allocated)\b", sentence, re.I))
-            claims_selected = not selected_negated
-            if claims_selected != (ad_id in funded_ads):
-                return True
+        if (objective == "net_value" and re.search(r"\bper\s+(?:qualifying\s+)?unit\b", sentence, re.I)
+                and not re.search(r"\b(?:total|overall|estimated)\s+net\s+(?:value|contribution)\b[^.!?]{0,80}\$", sentence, re.I)):
+            return True
         if not metric.search(sentence):
             continue
+
+        def conflicts_with_rank(ad_id: str, mention: re.Match[str], *, favorable_claim: bool) -> bool:
+            scopes = {row.scope_id for row in candidates if row.ad_id.lower() == ad_id.lower()
+                      and row.scope_id in best_by_scope}
+            scope_mentions = list(re.finditer(r"\b(scope_\d+)\b", sentence, re.I))
+            local_scopes = [(abs(scope.start() - mention.start()), scope.group(1)) for scope in scope_mentions
+                            if any(row.ad_id.lower() == ad_id.lower() and row.scope_id == scope.group(1)
+                                   for row in candidates)]
+            if local_scopes:
+                scopes = {min(local_scopes)[1]}
+            if favorable_claim:
+                return bool(scopes) and all(best_by_scope[scope_id].lower() != ad_id.lower() for scope_id in scopes)
+            return bool(scopes) and any(best_by_scope[scope_id].lower() == ad_id.lower() for scope_id in scopes)
+
         if objective == "net_value":
             sign_words = re.search(r"\b(positive|negative)\b", sentence, re.I)
             if sign_words:
-                expected_positive = next((row.net_contribution_per_dollar > 0
-                                          for row in candidates if row.ad_id == ad_id and row.net_contribution_per_dollar is not None), None)
-                claims_positive = sign_words.group(1).lower() == "positive"
-                if expected_positive is not None and claims_positive != expected_positive:
-                    return True
-        positive_claim, negative_claim = bool(favorable.search(sentence)), bool(unfavorable.search(sentence))
-        if positive_claim == negative_claim:
+                for mention in candidate_mentions:
+                    ad_id = _normalize_ad_id(mention.group(1))
+                    expected_positive = next((row.net_contribution_per_dollar > 0
+                                              for row in candidates if row.ad_id.lower() == ad_id.lower() and row.net_contribution_per_dollar is not None), None)
+                    if expected_positive is not None and (sign_words.group(1).lower() == "positive") != expected_positive:
+                        return True
+        if len(candidate_mentions) == 1:
+            mention = candidate_mentions[0]
+            ad_id = _normalize_ad_id(mention.group(1))
+            positive_claim = bool(favorable.search(sentence))
+            negative_claim = bool(unfavorable.search(sentence))
+            if positive_claim != negative_claim and conflicts_with_rank(ad_id, mention, favorable_claim=positive_claim):
+                return True
             continue
-        scopes = {row.scope_id for row in candidates if row.ad_id == ad_id and row.scope_id in best_by_scope}
-        if positive_claim and scopes and all(best_by_scope[scope_id] != ad_id for scope_id in scopes):
-            return True
-        if negative_claim and any(best_by_scope[scope_id] == ad_id for scope_id in scopes):
-            return True
+
+        # Treat the subject of an explicit "A outperforms B" comparison as the
+        # winner; clauses after B often continue describing A's result.
+        explicit_winner = False
+        for index, mention in enumerate(candidate_mentions[:-1]):
+            following = sentence[mention.end():candidate_mentions[index + 1].start()]
+            if re.search(r"\boutperform(?:s|ed|ing)?\b", following, re.I):
+                explicit_winner = True
+                if conflicts_with_rank(_normalize_ad_id(mention.group(1)), mention, favorable_claim=True):
+                    return True
+        if explicit_winner:
+            continue
+
+        for index, mention in enumerate(candidate_mentions[:-1]):
+            following = sentence[mention.end():candidate_mentions[index + 1].start()]
+            comparison = re.search(r"\b(?:higher|greater|better|more|lower|less|stronger|weaker|best|least|lowest|highest)\b", following, re.I)
+            if comparison and re.search(r"\b(?:than|compared\s+to|versus|vs\.?|net|cost|contribution|outcome|conversion|order|download)\b", following, re.I):
+                if conflicts_with_rank(_normalize_ad_id(mention.group(1)), mention, favorable_claim=True):
+                    return True
+
+        # The objective is total net value, not value per unit. When the rationale
+        # compares signed per-unit dollars, check whether that emphasis names a
+        # different winner than the computed total net-value ranking.
+        if (objective == "net_value" and re.search(r"\bper\s+(?:qualifying\s+)?unit\b", sentence, re.I)
+                and re.search(r"\b(?:compared\s+to|versus|vs\.?|while)\b", sentence, re.I)):
+            amounts = list(re.finditer(r"\$\s*([0-9][0-9,]*(?:\.\d+)?)", sentence))
+            if len(amounts) >= 2:
+                def closest_amount(ad_start: int) -> Decimal | None:
+                    nearby = sorted(amounts, key=lambda amount: abs(amount.start() - ad_start))
+                    try:
+                        return Decimal(nearby[0].group(1).replace(",", ""))
+                    except Exception:
+                        return None
+                values = [(mention, closest_amount(mention.start())) for mention in candidate_mentions]
+                for mention, own_amount in values:
+                    others = [value for other, value in values if other is not mention and value is not None]
+                    if own_amount is not None and others and own_amount > max(others):
+                        if conflicts_with_rank(_normalize_ad_id(mention.group(1)), mention, favorable_claim=True):
+                            return True
     return False
 
 

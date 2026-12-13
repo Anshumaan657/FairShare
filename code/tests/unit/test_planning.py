@@ -1,5 +1,6 @@
 from fairshare.allocator import Candidate
-from fairshare.planning import _explicit_allocation_claim_conflicts, create_plan, select_applicable_limit
+from fairshare.planning import (_explicit_allocation_claim_conflicts, _primary_metric_claim_conflicts,
+                               create_plan, select_applicable_limit)
 
 
 def _rationale_candidate(ad_id, scope_id):
@@ -29,6 +30,51 @@ def test_rationale_consistency_respects_scope_and_rejects_negated_or_test_claims
     assert _explicit_allocation_claim_conflicts("Fund ad_17 on scope_2.", candidates, allocations)
     assert not _explicit_allocation_claim_conflicts("Do not fund ad_17 on scope_2.", candidates, allocations)
     assert not _explicit_allocation_claim_conflicts("Recommend a creative test for ad_17 on scope_2.", candidates, allocations)
+
+
+def test_multi_ad_net_value_claims_use_total_objective_ranking_not_per_unit_value():
+    candidates = [
+        Candidate(ad_id="ad_09", scope_id="scope_1", spend_usd=100, qualifying_outcomes=28,
+                  secondary_value=4, secondary_operator="<=", secondary_limit=8, unit_value_usd=22),
+        Candidate(ad_id="ad_11", scope_id="scope_1", spend_usd=100, qualifying_outcomes=22,
+                  secondary_value=4, secondary_operator="<=", secondary_limit=8, unit_value_usd=25),
+    ]
+    allocations = [{"ad_variant_id": "ad_09", "scope": {"scope_id": "scope_1"}, "allocation_usd": 50}]
+    rationale = "Ad_11 yields $25 per qualifying unit compared to $22 for ad_09. Both meet the limit."
+    assert _primary_metric_claim_conflicts(rationale, candidates, "net_value", allocations)
+
+
+def test_net_value_per_unit_rationale_must_include_total_contribution_context():
+    candidates = [
+        Candidate(ad_id="ad_50", scope_id="scope_1", spend_usd=100, qualifying_outcomes=20,
+                  secondary_value=4, secondary_operator="<=", secondary_limit=8, unit_value_usd=22),
+        Candidate(ad_id="ad_51", scope_id="scope_1", spend_usd=100, qualifying_outcomes=16,
+                  secondary_value=5, secondary_operator="<=", secondary_limit=8, unit_value_usd=25),
+    ]
+    allocations = [{"ad_variant_id": "ad_50", "scope": {"scope_id": "scope_1"}, "allocation_usd": 50}]
+    assert _primary_metric_claim_conflicts(
+        "Signed contributions are $22 per unit for ad_50 and $25 for ad_51; ad_50 led historically.",
+        candidates, "net_value", allocations)
+    assert not _primary_metric_claim_conflicts(
+        "Fund ad_50: total estimated net contribution is $340.00.", candidates, "net_value", allocations)
+
+
+def test_multi_ad_objective_comparison_catches_claim_that_opposes_cost_ranking():
+    candidates = [
+        Candidate(ad_id="ad_204", scope_id="scope_1", spend_usd=362.20, qualifying_outcomes=34,
+                  secondary_value=0, secondary_operator="<=", secondary_limit=2),
+        Candidate(ad_id="ad_205", scope_id="scope_1", spend_usd=362.20, qualifying_outcomes=46,
+                  secondary_value=0, secondary_operator="<=", secondary_limit=2),
+    ]
+    allocations = [{"ad_variant_id": "ad_205", "scope": {"scope_id": "scope_1"}, "allocation_usd": 140}]
+    rationale = "Ad_204 has 34 outcomes, outperforming ad_205 with 46 outcomes."
+    assert _primary_metric_claim_conflicts(rationale, candidates, "cost_per_outcome", allocations)
+
+
+def test_should_lead_recommendation_for_unfunded_ad_conflicts_with_allocation():
+    candidates = [_rationale_candidate("ad_123", "scope_1"), _rationale_candidate("ad_124", "scope_1")]
+    allocations = [{"ad_variant_id": "ad_123", "scope": {"scope_id": "scope_1"}, "allocation_usd": 50}]
+    assert _explicit_allocation_claim_conflicts("Therefore, ad_124 should lead.", candidates, allocations)
 
 
 def test_limit_selector_applies_cutoff_and_reason_status_not_minimum():
