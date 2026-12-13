@@ -368,3 +368,19 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** Treat efficiency and efficiently as cost-per-outcome comparison language in the general rationale consistency check. Add a unit regression for the comparative wording and an integration regression using the real case evidence; replay all completed checkpoints and rejudge any changed plan from saved evidence.
 - **Alternatives rejected and why:** Leave the single judge finding as advisory despite customer-facing contradictory copy; or add a case_209-specific phrase/case rule, which would not address the general language gap.
 - **Consequences:** If an efficiency claim endorses an unfunded placement over the eligible funded option, the final rationale is rebuilt from the computed plan. Other allocation behavior and prompts remain unchanged.
+
+## 2026-12-13T15:06:00+05:30 — Preserve explicitly cleared creative renders
+
+- **Status:** Accepted
+- **Context:** A saved case trace contained both a validated current ad-limit note for the only permitted image render and a separate explicit exclusion for artwork displaying another store address. The allocator applied the exclusion to the whole ad/scope and ignored the same-record render clearance, eliminating all candidates. The trace's model rationale also misstated one candidate's invalid-code rate and did not explain that the experiment audit could not isolate the new caption line.
+- **Decision:** When a current ad-limit record supplies a specific cleared render and the same linked record contains a creative exclusion, treat the exclusion as narrowed by that render clearance rather than excluding the placement. Preserve the render, caption, and CTA constraints as a source-linked creative condition in the plan. Keep unrelated exclusions without a matching allowed-render condition in force.
+- **Alternatives rejected and why:** Applying every exclusion to the entire ad ignores the explicitly cleared render. Ignoring all exclusions whenever any creative note exists is too broad and can weaken unrelated restrictions. Adding an ad/case ID exception is not general.
+- **Consequences:** A placement with a valid permitted-render condition remains eligible subject to its other metric, ad, scope, and budget checks; its condition is visible in the output comparison record and evidence references. Add synthetic unit tests and a case_52 integration regression, then replay all checkpoints and judge only changed cases.
+
+## 2026-12-13T15:12:00+05:30 — Surface unverified cross-list experiment attribution
+
+- **Status:** Accepted
+- **Context:** The saved case_52 rationale did not address the assignment audit. Offline replay and one frozen-prompt agent call both failed to explain that repeat shoppers appeared across supplemental and assigned lists without a signed cross-list receipt/shopper key; the fresh model also did not rank the selected ad by the requested primary objective.
+- **Decision:** Add a general guard over A/B assignment audit records: when the audit documents repeat participants and an unverified/unapproved cross-list identity key, label the observed comparison as non-isolating, cite the audit, and generate a computed-allocation rationale that proposes randomized mutually exclusive arms with a verified join key and fixed covariates. Include any active cleared-render condition in the same explanation.
+- **Alternatives rejected and why:** Reusing model prose can misstate secondary metrics and omit audit weaknesses. Treating every A/B comparison as causal ignores its recorded assignment limitations. A case-specific rationale override would not generalize.
+- **Consequences:** Any matching audit condition is visible in comparisons and rationale; allocation remains computed from supported primary metrics, eligible placements, and caps. Add synthetic unit and case_52 integration checks, then replay all completed cases and rejudge only actual output changes.
