@@ -133,6 +133,32 @@ def test_judge_resume_reuses_successful_verdicts_and_continues_batch_ids(tmp_pat
     assert resumed.calls == []
 
 
+def test_explicit_rejudge_appends_new_verdict_and_preserves_the_original(tmp_path):
+    store = EvidenceStore(ROOT)
+    case_id = "case_36"
+    output = tmp_path / "output.csv"
+    _write_output(output, [create_plan(store.get_case_evidence(case_id), [], None)])
+    traces = tmp_path / "traces"
+    original = {"status": "judged", "evidence": True, "reasoning": True,
+                "decision": False, "issues": ["original verdict"]}
+    TraceWriter(traces, case_id).append("judge_batch_link", batch_id="judge-batch-0001",
+                                        case_ids=[case_id], verdict=original)
+    replacement = {"verdicts": [{"case_id": case_id, "evidence": True, "reasoning": True,
+                                  "decision": True, "issues": []}]}
+    provider = ScriptedProvider([ModelReply(text=json.dumps(replacement), input_tokens=12, output_tokens=8,
+                                             model="test-model", provider="mock")])
+    result = evaluate_run(ROOT, output, trace_dir=traces, use_llm_judge=True, provider=provider,
+                          judge_cost_cap_usd=0, evaluation_dir=tmp_path / "evaluation",
+                          case_ids=[case_id], rejudge_case_ids={case_id})
+    events = [json.loads(line) for line in (traces / f"{case_id}.jsonl").read_text().splitlines()]
+    links = [event for event in events if event.get("event") == "judge_batch_link"]
+    assert len(provider.calls) == 1
+    assert len(links) == 2
+    assert links[0]["verdict"] == original
+    assert links[1]["verdict"]["decision"] is True
+    assert result["verdicts"][0]["llm_judge"]["decision"] is True
+
+
 def test_parse_failure_retries_same_batch_then_uses_independent_single_case_calls(tmp_path):
     store = EvidenceStore(ROOT)
     selected = [row["case_id"] for row in store.list_requests()[:5]]

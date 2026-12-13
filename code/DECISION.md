@@ -281,3 +281,27 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** Keep `JUDGE_BATCH_SYSTEM_PROMPT` and the frozen model unchanged. Classify parse failures separately from provider/quota errors. Retry an unparseable batch once with identical case IDs and prompt; if it remains unparseable and contains multiple cases, issue one independent single-case judge call per member. Do not issue a third attempt for a one-case batch. Link each final genuine verdict to its trace, preserve failed-call traces, and resume only cases without a valid saved verdict. Usage reporting must count all network attempts and batch/singleton calls without double-counting parse errors.
 - **Alternatives rejected and why:** Editing the judge prompt would require explaining rerun scope and risks altering the frozen experiment. Fabricating or deriving judge verdicts from deterministic checks is prohibited. Re-running agent calls would waste quota and violate checkpoint guarantees.
 - **Consequences:** The failed batch can be recovered without touching its five successful agent checkpoints. The controller can count distinct batches with parse failures and halt after three; each extra retry or singleton request is visible in quota state and traces.
+
+## 2026-12-13T09:20:07+05:30 — Reconcile rationale recommendations with computed allocations
+
+- **Status:** Accepted
+- **Context:** An offline scan found completed plans whose rationale explicitly directed funding or comparatively preferred a placement that was not funded by the computed allocator. Existing validation missed imperative `Fund ad_X` language and non-primary comparisons about creative fit or secondary limits. The general repair must not encode case IDs, change the frozen model/prompt, or alter allocator decisions.
+- **Decision:** Add a general placement-level rationale consistency check. Resolve ad and scope mentions against the computed funded placements; detect explicit funding/selection recommendations for an unfunded placement and explicit comparative endorsement of an unfunded option in an ad-to-ad comparison. When contradictory, replace the rationale with wording generated from the computed allocation and metrics. Preserve model rationale when it describes an unfunded option as rejected, ineligible, a test, or a non-selected comparison without endorsing it. Add unit tests for direct, comparative, negated, and multi-scope claims. Rejudge only the offline-scanned affected cases with genuine model calls, preserving all earlier verdict trace events.
+- **Alternatives rejected and why:** Case-specific rewrites would hardcode answers and fail unseen cases. Re-running or changing prompts would introduce avoidable variance. Editing output rows by hand would break reproducibility; deterministic code must regenerate them.
+- **Consequences:** A corrected computed rationale may be shorter than the model text and will prioritize the validated allocation. The original model text and verdicts remain in existing append-only traces and the ignored pre-rerun archive.
+
+## 2026-12-13T09:22:33+05:30 — Amend scan count before rerun
+
+- **Status:** Applied
+- **Context:** The first offline pass used a narrower sentence heuristic and found nine cases. The implemented general detector also identifies `case_64`, whose rationale endorses an unfunded ad through a comparative creative-fit statement. No cases have been rerun yet.
+- **Decision:** Use the implemented placement-level detector as the authoritative full checkpoint scan. It finds 10 affected cases among 120 completed checkpoints, within the user's rerun threshold. Preserve all ten original checkpoint rows and every preexisting judge-link event in the ignored archive before proceeding.
+- **Alternatives rejected and why:** Proceeding with the nine-case list would leave one detected contradiction uncorrected. Changing the threshold or omitting the tenth case would violate the user's instruction.
+- **Consequences:** Rerun and rejudge only case_64, case_157, case_171, case_242, case_304, case_326, case_407, case_452, case_516, and case_581. Expected observed volume is 13 agent turns plus two grouped judge requests, before provider retries.
+
+## 2026-12-13T09:24:00+05:30 — Allow explicit rejudging without discarding prior verdict traces
+
+- **Status:** Accepted
+- **Context:** Ten regenerated plans need fresh, genuine independent judge verdicts, but each case already has an earlier verdict event that must remain auditable. Normal resume correctly reuses valid verdicts and therefore needs a narrow explicit rejudge control.
+- **Decision:** Add a generic `rejudge_case_ids` option to the evaluator API and CLI. It bypasses saved verdict reuse only for named IDs included in the requested evaluation set; all new judge requests and links append to existing traces, preserving prior verdicts. Keep default resume behavior unchanged and validate ID-set consistency before calls.
+- **Alternatives rejected and why:** Removing old trace events would violate append-only provenance. Rejudging every case would waste quota. Calling private judge functions outside the supported evaluator would make reporting and output linking less reliable.
+- **Consequences:** The targeted rerun can update the latest genuine verdict per affected case while retaining each original verdict event and trace batch.

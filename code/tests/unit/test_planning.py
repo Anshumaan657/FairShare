@@ -1,5 +1,34 @@
-from fairshare.planning import select_applicable_limit
-from fairshare.planning import create_plan
+from fairshare.allocator import Candidate
+from fairshare.planning import _explicit_allocation_claim_conflicts, create_plan, select_applicable_limit
+
+
+def _rationale_candidate(ad_id, scope_id):
+    return Candidate(ad_id=ad_id, scope_id=scope_id, spend_usd=100, qualifying_outcomes=10,
+                     secondary_value=5, secondary_operator="<=", secondary_limit=10)
+
+
+def test_rationale_consistency_catches_direct_funding_recommendation():
+    candidates = [_rationale_candidate("ad_58", "scope_1240"),
+                  _rationale_candidate("ad_61", "scope_1240")]
+    allocations = [{"ad_variant_id": "ad_58", "scope": {"scope_id": "scope_1240"}, "allocation_usd": 50}]
+    assert _explicit_allocation_claim_conflicts("Fund ad_61 in scope_1240.", candidates, allocations)
+
+
+def test_rationale_consistency_catches_comparative_endorsement_of_unfunded_option():
+    candidates = [_rationale_candidate("ad_67", "scope_1344"),
+                  _rationale_candidate("ad_68", "scope_1344")]
+    allocations = [{"ad_variant_id": "ad_67", "scope": {"scope_id": "scope_1344"}, "allocation_usd": 50}]
+    rationale = "Between ad_67 and ad_68, ad_68 features the required placement and meets its secondary limit."
+    assert _explicit_allocation_claim_conflicts(rationale, candidates, allocations)
+
+
+def test_rationale_consistency_respects_scope_and_rejects_negated_or_test_claims():
+    candidates = [_rationale_candidate("ad_17", "scope_1"),
+                  _rationale_candidate("ad_17", "scope_2")]
+    allocations = [{"ad_variant_id": "ad_17", "scope": {"scope_id": "scope_1"}, "allocation_usd": 50}]
+    assert _explicit_allocation_claim_conflicts("Fund ad_17 on scope_2.", candidates, allocations)
+    assert not _explicit_allocation_claim_conflicts("Do not fund ad_17 on scope_2.", candidates, allocations)
+    assert not _explicit_allocation_claim_conflicts("Recommend a creative test for ad_17 on scope_2.", candidates, allocations)
 
 
 def test_limit_selector_applies_cutoff_and_reason_status_not_minimum():

@@ -27,9 +27,76 @@ def _ad_mentions(sentence: str, candidates: list[Candidate]) -> set[str]:
     return mentions
 
 
+def _explicit_allocation_claim_conflicts(rationale: str, candidates: list[Candidate],
+                                        allocations: list[dict[str, Any]] | None) -> bool:
+    """Catch direct or comparative recommendations that name an unfunded placement."""
+    if not rationale or not candidates or not allocations:
+        return False
+    known_pairs = {(candidate.ad_id, candidate.scope_id) for candidate in candidates}
+    funded_pairs = {
+        (str(row.get("ad_variant_id")), str((row.get("scope") or {}).get("scope_id")))
+        for row in allocations if Decimal(str(row.get("allocation_usd", 0))) > 0
+    }
+    ad_pattern = re.compile(r"\b(ad_\d+)\b", re.I)
+    scope_pattern = re.compile(r"\b(scope_\d+)\b", re.I)
+    action_pattern = re.compile(
+        r"\b(fund(?:s|ed|ing)?|allocat(?:e|es|ed|ing)|select(?:s|ed|ing)?|"
+        r"choos(?:e|es|en|ing)|recommend(?:s|ed|ing)?|prioriti[sz](?:e|es|ed|ing)|"
+        r"invest(?:s|ed|ing)?|scale(?:s|d|ing)?)\b", re.I)
+    comparative_endorsement = re.compile(
+        r"\b(features?|matches?|meets?|passes?|lower|better|best|stronger|superior|"
+        r"preferred|uses the required)\b", re.I)
+    negation = re.compile(r"\b(?:not|never|no|avoid|exclude|reject|without|don't|doesn't)\b", re.I)
+
+    def scoped_pair(ad_id: str, sentence: str, ad_start: int) -> tuple[str, str] | None:
+        scopes = list(scope_pattern.finditer(sentence))
+        scoped = [(abs(scope.start() - ad_start), scope.group(1)) for scope in scopes
+                  if (ad_id, scope.group(1)) in known_pairs]
+        if scoped:
+            return ad_id, min(scoped)[1]
+        options = [pair for pair in known_pairs if pair[0] == ad_id]
+        return options[0] if len(options) == 1 else None
+
+    for sentence in re.split(r"(?<=[.!?])\s+", rationale):
+        ads = list(ad_pattern.finditer(sentence))
+        if not ads:
+            continue
+        # A recommendation to run a test does not claim that the test ad should
+        # receive rollout spend.
+        is_test_recommendation = bool(re.search(r"\b(?:test|experiment|pilot)\b", sentence, re.I))
+        for action in action_pattern.finditer(sentence):
+            if is_test_recommendation and action.group(1).lower().startswith("recommend"):
+                continue
+            prefix = sentence[max(0, action.start() - 35):action.start()]
+            if negation.search(prefix):
+                continue
+            target = next((ad for ad in ads if ad.start() >= action.end()), None)
+            if target is None:
+                continue
+            pair = scoped_pair(target.group(1), sentence, target.start())
+            if pair is not None and pair in known_pairs and pair not in funded_pairs:
+                return True
+
+        # Comparative text can explicitly prefer a secondary/creative benefit
+        # even when that ad was not funded. Scope matching keeps the check local.
+        if re.search(r"\bbetween\b", sentence, re.I) and len(ads) >= 2:
+            for index, ad in enumerate(ads):
+                pair = scoped_pair(ad.group(1), sentence, ad.start())
+                if pair is None or pair not in known_pairs or pair in funded_pairs:
+                    continue
+                following = sentence[ad.end():ads[index + 1].start() if index + 1 < len(ads) else len(sentence)]
+                if not comparative_endorsement.search(following):
+                    continue
+                if any((other.group(1), pair[1]) in funded_pairs for other in ads if other is not ad):
+                    return True
+    return False
+
+
 def _primary_metric_claim_conflicts(rationale: str, candidates: list[Candidate], objective: str,
                                    allocations: list[dict[str, Any]] | None = None) -> bool:
     """Catch explicit, ad-specific primary-metric comparisons that oppose allocator ranking."""
+    if _explicit_allocation_claim_conflicts(rationale, candidates, allocations):
+        return True
     objective_terms = {
         "net_value": re.compile(r"\b(net\s+value|net\s+contribution|contribution)\b", re.I),
         "cost_per_outcome": re.compile(r"\b(cost\s+per\s+(?:outcome|conversion)|cost)\b", re.I),

@@ -567,7 +567,8 @@ def _next_judge_batch_index(trace_dir: Path) -> int:
 def evaluate_run(repo_root: str | Path, output_csv: str | Path, *, trace_dir: str | Path | None = None,
                  use_llm_judge: bool = False, provider: ModelProvider | None = None,
                  judge_cost_cap_usd: float | None = None, evaluation_dir: str | Path | None = None,
-                 case_ids: list[str] | None = None) -> dict[str, Any]:
+                 case_ids: list[str] | None = None,
+                 rejudge_case_ids: set[str] | None = None) -> dict[str, Any]:
     root = Path(repo_root).resolve()
     traces = Path(trace_dir) if trace_dir else root / "code" / "traces"
     reports = Path(evaluation_dir) if evaluation_dir else root / "code" / "evaluation"
@@ -581,6 +582,12 @@ def evaluate_run(repo_root: str | Path, output_csv: str | Path, *, trace_dir: st
         if len(set(case_ids)) != len(case_ids):
             raise ValueError("case_ids cannot contain duplicates")
         requests = [indexed[case_id] for case_id in case_ids]
+    requested_ids = {request["case_id"] for request in requests}
+    rejudge_ids = set(rejudge_case_ids or ())
+    if rejudge_ids and not use_llm_judge:
+        raise ValueError("rejudge_case_ids requires the LLM judge")
+    if rejudge_ids - requested_ids:
+        raise ValueError("rejudge_case_ids must be included in case_ids")
     output, duplicates = _load_output(output_csv)
     verdicts = []
     prepared = []
@@ -591,8 +598,9 @@ def evaluate_run(repo_root: str | Path, output_csv: str | Path, *, trace_dir: st
             "evidence": False, "reasoning": False, "decision": False, "issues": ["case evidence unavailable"]}
         judge = {"status": "not_run"}
         if use_llm_judge and provider:
-            saved = _saved_judge_verdict(traces, request["case_id"])
-            terminal_parse_error = _saved_terminal_parse_error(traces, request["case_id"])
+            force_rejudge = request["case_id"] in rejudge_ids
+            saved = None if force_rejudge else _saved_judge_verdict(traces, request["case_id"])
+            terminal_parse_error = None if force_rejudge else _saved_terminal_parse_error(traces, request["case_id"])
             if saved is not None:
                 judge = saved
             elif terminal_parse_error is not None:

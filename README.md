@@ -86,6 +86,8 @@ Scoring considers whether each plan uses eligible ads and placements, reconciles
 
 Build and run an evaluator on your agent’s full scored run. Check how the agent retrieved evidence, reasoned about the available results, and reached its final decision. Include the following files in `code.zip`.
 
+To deliberately judge selected cases again while preserving their earlier verdicts, pass both `--case-ids <ids>` and `--rejudge-case-ids <ids>` with `--llm-judge`. The evaluator appends the new independent verdicts to the existing case traces.
+
 ```text
 evaluation/evaluation.md
 evaluation/usage_report.md

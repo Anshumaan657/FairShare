@@ -26,12 +26,18 @@ def main() -> None:
     parser.add_argument("--trace-dir", type=Path, help="Trace directory for the run being evaluated.")
     parser.add_argument("--evaluation-dir", type=Path, help="Report directory; use a separate path for pilot results.")
     parser.add_argument("--case-ids", help="Comma-separated scored case IDs for a targeted pilot evaluation.")
+    parser.add_argument("--rejudge-case-ids", help="Comma-separated IDs to judge again, appending new verdicts to existing traces.")
     parser.add_argument("--confirm-full-run", action="store_true", help="Confirm the full scored run and judge cost were reviewed.")
     args = parser.parse_args()
     root = args.repo_root.resolve()
     case_ids = [value.strip() for value in args.case_ids.split(",") if value.strip()] if args.case_ids else None
+    rejudge_case_ids = {value.strip() for value in args.rejudge_case_ids.split(",") if value.strip()} if args.rejudge_case_ids else set()
     if case_ids and len(set(case_ids)) != len(case_ids):
         parser.error("--case-ids cannot contain duplicates")
+    if rejudge_case_ids and not args.llm_judge:
+        parser.error("--rejudge-case-ids requires --llm-judge")
+    if rejudge_case_ids and (not case_ids or not rejudge_case_ids <= set(case_ids)):
+        parser.error("--rejudge-case-ids must be a subset of --case-ids")
     output = args.output or root / "output.csv"
     if args.score_samples:
         result = score_samples(output, root / "dataset" / "sample_output.csv")
@@ -48,7 +54,8 @@ def main() -> None:
         parser.error("LLM judge runs require FAIRSHARE input/output token prices; set both to 0 for the verified free tier")
     result = evaluate_run(root, output, use_llm_judge=args.llm_judge, provider=provider,
                           judge_cost_cap_usd=args.judge_case_cost_cap_usd, trace_dir=args.trace_dir,
-                          evaluation_dir=args.evaluation_dir, case_ids=case_ids)
+                          evaluation_dir=args.evaluation_dir, case_ids=case_ids,
+                          rejudge_case_ids=rejudge_case_ids)
     print(json.dumps({key: value for key, value in result.items() if key != "verdicts"}, indent=2))
 
 
