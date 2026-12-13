@@ -35,11 +35,10 @@ Copy `code/.env.example` to repository-root `.env`, set only `FAIRSHARE_API_KEY`
 The full scored run uses the confirmed free-tier Gemini provider, with billing disabled and local quota limits configured. Successful cases resume from compatible checkpoints; failed cases are retried on the next invocation:
 
 ```bash
-python3 code/main.py --max-case-cost-usd 0 --confirm-full-run --trace-dir code/traces/full-run
-python3 code/evaluation/main.py --output output.csv --trace-dir code/traces/full-run
+python3 code/resume_full_run.py
 ```
 
-Add `--llm-judge --judge-case-cost-cap-usd 0 --confirm-full-run` to request judge calls. The run controller groups up to five independent case verdicts per request. Deterministic evidence, arithmetic, eligibility, cap, budget, and secondary-limit checks always run. The 37-sample scorer reports every field-level mismatch in `evaluation/sample_mismatches.md`.
+The controller uses the frozen provider manifest, resumes successful checkpoints, puts unresolved question-specific terms first, judges up to five cases per request, reports after the first 25 new cases, and stops at its quota-safe boundary or configured retry/failure limits. Re-run the same command after quota reset to continue. Deterministic evidence, arithmetic, eligibility, cap, budget, and secondary-limit checks always run. The 37-sample scorer reports every field-level mismatch in `evaluation/sample_mismatches.md`.
 
 If the quota or deadline leaves requests without model output, generate a separate deterministic fallback without a provider call and assemble the complete result programmatically:
 
