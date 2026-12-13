@@ -169,6 +169,16 @@ def run_full() -> None:
                 stop_reason = reason
                 break
         if processed_now == 25:
+            progress_judge_statuses = {}
+            if pending_judges:
+                statuses, reason = judge_batch(pending_judges, batch_number)
+                progress_judge_statuses = statuses
+                batch_number += 1
+                pending_judges = []
+                if reason:
+                    stop_reason = reason
+                    break
+            rate, usage = retry_rate()
             print(json.dumps({'event': 'first_25_progress_report', 'new_cases': processed_now,
                               'new_case_ids': new_case_ids,
                               'cached_cases': cached_now, 'attempts_today': daily_attempts(),
@@ -178,7 +188,7 @@ def run_full() -> None:
                                          for line in path.read_text(encoding='utf-8').splitlines())),
                               'agent_attempts_this_window': usage['agent_attempts'] - initial_agent_attempts,
                               'judge_attempts_this_window': usage['judge_calls'] - initial_judge_attempts,
-                              'retry_rate': rate}, ensure_ascii=False), flush=True)
+                              'retry_rate': rate, 'last_judge_statuses': progress_judge_statuses}, ensure_ascii=False), flush=True)
         if daily_attempts() >= RPD_LIMIT - CASE_RESERVE:
             stop_reason = 'safe_quota_boundary'
             break
