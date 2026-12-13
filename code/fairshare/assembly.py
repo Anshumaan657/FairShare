@@ -72,16 +72,20 @@ def assemble_results(repo_root: str | Path, *, model_output: str | Path, fallbac
             if any(event.get("event") in {"model_request", "model_response"} for event in fallback_events):
                 raise ValueError(f"fallback trace contains model calls for {case_id}")
             existing_events = []
+            existing_lines: list[str] = []
             if target_trace.is_file():
-                existing_events = [json.loads(line) for line in target_trace.read_text(encoding="utf-8").splitlines() if line.strip()]
+                existing_lines = target_trace.read_text(encoding="utf-8").splitlines()
+                existing_events = [json.loads(line) for line in existing_lines if line.strip()]
             if not any(event.get("event") == "fallback_row_assembled" for event in existing_events):
                 if _saved_judge_verdict(trace_root, case_id):
                     TraceWriter(trace_root, case_id).append(
                         "judge_verdict_stale", reason="model row replaced by deterministic fallback; requires new review",
                     )
-                with target_trace.open("a", encoding="utf-8", newline="\n") as target:
-                    for line in source_trace.read_text(encoding="utf-8").splitlines():
-                        target.write(line + "\n")
+                source_lines = source_trace.read_text(encoding="utf-8").splitlines()
+                if existing_lines[-len(source_lines):] != source_lines:
+                    with target_trace.open("a", encoding="utf-8", newline="\n") as target:
+                        for line in source_lines:
+                            target.write(line + "\n")
                 TraceWriter(trace_root, case_id).append(
                     "fallback_row_assembled", source="deterministic_fallback", provider_calls=0,
                     verdict="code_only_unjudged",
