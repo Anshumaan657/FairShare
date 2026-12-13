@@ -142,6 +142,7 @@ You can also upload directly on the challenge page. See [Step 3 · Submit your w
 
 - The deterministic `--no-model` path is a complete fallback for continuity and schema checks. Its plans are explicitly marked as no-model in a sidecar manifest and are not equivalent to reviewed agent recommendations or completed LLM-judge evaluation; do not present it as a fully evaluated submission.
 - Gemini output can vary between runs. Checkpoints are keyed to evidence, the frozen prompt, model identity, and decision version; resume with the same configuration to avoid repeating successful agent calls.
+- If a judge batch response cannot be parsed, FairShare retries that batch once with the same frozen prompt/model, then judges each member separately. Each attempt is traced and counted; three distinct parse-failure batches trigger a stop. Successful agent calls are not repeated for judge recovery.
 - The free-tier quota is project-assigned and can change. FairShare counts retries against its local daily-attempt ceiling and stops when exhausted; a run may need a later reset window. The LLM judge is a separate request budget, even when it reviews five cases in one request.
 - Campaign constraints and performance evidence are synthetic and limited to the supplied snapshot. Positive unit remaining-capacity values are not converted into dollars unless the data supplies a defensible conversion; unsupported spend stays unallocated.
 

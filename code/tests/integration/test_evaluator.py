@@ -4,6 +4,7 @@ import json
 from fairshare.evaluator import _deterministic_check, evaluate_run
 from fairshare.planning import create_plan
 from fairshare.store import EvidenceStore
+from fairshare.tracing import TraceWriter
 from fairshare.provider import DailyQuotaExceeded, ModelReply, ScriptedProvider
 from main import _write_output
 
@@ -89,13 +90,14 @@ def test_llm_judge_batches_five_cases_and_returns_independent_verdicts(tmp_path)
     assert len(provider.calls) == 2
     assert [item["llm_judge"]["status"] for item in result["verdicts"]] == ["judged"] * 10
     assert [item["case_id"] for item in result["verdicts"]] == selected
-    from fairshare.tracing import usage_from_trace
+    from fairshare.tracing import TraceWriter, usage_from_trace
     usage = usage_from_trace(tmp_path / "traces")
     assert usage["judge_batches"] == 2
     assert usage["judge_cases"] == 10
     assert usage["judge_calls"] == 2
     report = (tmp_path / "evaluation" / "usage_report.md").read_text()
-    assert "Judge batch requests: 2; submitted case verdicts: 10; maximum batch size: 5" in report
+    assert "Judge requests (including retries and single-case fallbacks): 2" in report
+    assert "Judge case submissions: 10; distinct completed verdicts: 10; maximum group size: 5" in report
 
 
 def test_judge_resume_reuses_successful_verdicts_and_continues_batch_ids(tmp_path):
@@ -129,3 +131,100 @@ def test_judge_resume_reuses_successful_verdicts_and_continues_batch_ids(tmp_pat
                                   judge_cost_cap_usd=0, evaluation_dir=tmp_path / "eval-resume", case_ids=selected)
     assert [item["llm_judge"]["status"] for item in resumed_result["verdicts"]] == ["judged", "judged"]
     assert resumed.calls == []
+
+
+def test_parse_failure_retries_same_batch_then_uses_independent_single_case_calls(tmp_path):
+    store = EvidenceStore(ROOT)
+    selected = [row["case_id"] for row in store.list_requests()[:5]]
+    output = tmp_path / "output.csv"
+    _write_output(output, [create_plan(store.get_case_evidence(case_id), [], None) for case_id in selected])
+
+    def reply(ids):
+        payload = {"verdicts": [{"case_id": case_id, "evidence": True, "reasoning": True,
+                                 "decision": True, "issues": []} for case_id in ids]}
+        return ModelReply(text=json.dumps(payload), input_tokens=16, output_tokens=9,
+                          model="test-model", provider="mock")
+
+    provider = ScriptedProvider([ModelReply(text="not json", model="test-model", provider="mock"),
+                                 ModelReply(text="still not json", model="test-model", provider="mock")]
+                                + [reply([case_id]) for case_id in selected])
+    traces = tmp_path / "traces"
+    result = evaluate_run(ROOT, output, trace_dir=traces, use_llm_judge=True, provider=provider,
+                          judge_cost_cap_usd=0, evaluation_dir=tmp_path / "evaluation", case_ids=selected)
+    assert len(provider.calls) == 7
+    assert provider.calls[0]["messages"] == provider.calls[1]["messages"]
+    assert [item["llm_judge"]["status"] for item in result["verdicts"]] == ["judged"] * 5
+    assert len(list(traces.glob("judge-batch-*.jsonl"))) == 7
+    for case_id in selected:
+        events = [json.loads(line) for line in (traces / f"{case_id}.jsonl").read_text().splitlines()]
+        link = [event for event in events if event.get("event") == "judge_batch_link"][-1]
+        assert link["case_ids"] == [case_id]
+        assert link["verdict"]["status"] == "judged"
+    from fairshare.tracing import usage_from_trace
+    usage = usage_from_trace(traces)
+    assert usage["total_attempts"] == 7
+    assert usage["judge_calls"] == 7
+    assert usage["judge_parse_attempts"] == 2
+    assert usage["judge_parse_failure_groups"] == 1
+    assert usage["judge_parse_retry_requests"] == 1
+    assert usage["judge_single_case_fallback_calls"] == 5
+    assert usage["judge_case_submissions"] == 15
+    assert usage["judge_cases"] == 5
+    report = (tmp_path / "evaluation" / "usage_report.md").read_text()
+    assert "Judge parse failures: 2 across 1 distinct batches" in report
+    assert "single-case fallback calls: 5" in report
+
+
+def test_previous_failed_batch_gets_exactly_one_retry_not_a_second_retry(tmp_path):
+    store = EvidenceStore(ROOT)
+    selected = [row["case_id"] for row in store.list_requests()[:5]]
+    output = tmp_path / "output.csv"
+    _write_output(output, [create_plan(store.get_case_evidence(case_id), [], None) for case_id in selected])
+    traces = tmp_path / "traces"
+    original = TraceWriter(traces, "judge-batch-0024")
+    original.append("judge_batch_request", batch_id="judge-batch-0024", case_ids=selected, batch_size=5)
+    original.append("model_response", phase="judge_batch", batch_id="judge-batch-0024",
+                    provider="mock", model="test-model", attempts=1, retries=0,
+                    input_tokens=50, output_tokens=20, text="not valid JSON")
+    original.append("judge_error", phase="judge_batch", batch_id="judge-batch-0024",
+                    case_ids=selected, error="ValueError", attempts=1, retries=0)
+    for case_id in selected:
+        TraceWriter(traces, case_id).append(
+            "judge_batch_link", batch_id="judge-batch-0024", case_ids=selected,
+            verdict={"status": "error", "reason": "ValueError"},
+        )
+    payload = {"verdicts": [{"case_id": case_id, "evidence": True, "reasoning": True,
+                             "decision": True, "issues": []} for case_id in selected]}
+    provider = ScriptedProvider([ModelReply(text=json.dumps(payload), input_tokens=60, output_tokens=25,
+                                            model="test-model", provider="mock")])
+    result = evaluate_run(ROOT, output, trace_dir=traces, use_llm_judge=True, provider=provider,
+                          judge_cost_cap_usd=0, evaluation_dir=tmp_path / "evaluation", case_ids=selected)
+    assert len(provider.calls) == 1
+    assert [item["llm_judge"]["status"] for item in result["verdicts"]] == ["judged"] * 5
+    assert (traces / "judge-batch-0025.jsonl").is_file()
+    assert not (traces / "judge-batch-0026.jsonl").exists()
+    from fairshare.tracing import usage_from_trace
+    assert usage_from_trace(traces)["judge_calls"] == 2  # original failure plus the one retry
+
+
+def test_exhausted_single_case_parse_failure_is_not_repeated_on_resume(tmp_path):
+    store = EvidenceStore(ROOT)
+    selected = [row["case_id"] for row in store.list_requests()[:2]]
+    output = tmp_path / "output.csv"
+    _write_output(output, [create_plan(store.get_case_evidence(case_id), [], None) for case_id in selected])
+    invalid = [ModelReply(text="not json", model="test-model", provider="mock") for _ in range(2)]
+    good_payload = {"verdicts": [{"case_id": selected[0], "evidence": True, "reasoning": True,
+                                   "decision": True, "issues": []}]}
+    first = ScriptedProvider(invalid + [ModelReply(text=json.dumps(good_payload), model="test-model", provider="mock"),
+                                        ModelReply(text="still not json", model="test-model", provider="mock")])
+    traces = tmp_path / "traces"
+    result = evaluate_run(ROOT, output, trace_dir=traces, use_llm_judge=True, provider=first,
+                          judge_cost_cap_usd=0, evaluation_dir=tmp_path / "eval-first", case_ids=selected)
+    assert [item["llm_judge"]["status"] for item in result["verdicts"]] == ["judged", "error"]
+    assert len(first.calls) == 4
+
+    second = ScriptedProvider([])
+    resumed = evaluate_run(ROOT, output, trace_dir=traces, use_llm_judge=True, provider=second,
+                           judge_cost_cap_usd=0, evaluation_dir=tmp_path / "eval-resume", case_ids=selected)
+    assert [item["llm_judge"]["status"] for item in resumed["verdicts"]] == ["judged", "error"]
+    assert second.calls == []
