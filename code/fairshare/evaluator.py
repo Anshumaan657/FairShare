@@ -48,6 +48,24 @@ def _load_output(path: str | Path) -> tuple[dict[str, dict[str, Any]], list[str]
     return rows, duplicates
 
 
+def _latest_execution_status(path: Path) -> tuple[str | None, bool]:
+    mode = None
+    has_validated_final = False
+    if not path.is_file():
+        return mode, has_validated_final
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("event") == "case_start":
+            mode = event.get("mode")
+            has_validated_final = False
+        elif event.get("event") == "validated_final" and mode == "model":
+            has_validated_final = True
+    return mode, has_validated_final
+
+
 def _d(value: Any) -> Decimal:
     result = Decimal(str(value))
     if not result.is_finite():
@@ -75,9 +93,12 @@ def _deterministic_check(request: dict[str, str], evidence: dict[str, Any], row:
     trace_file = traces / trace_filename(request["case_id"])
     traced_terms: list[dict[str, Any]] = []
     tool_sources = set()
+    execution_mode = None
     if trace_file.is_file():
         for line in trace_file.read_text(encoding="utf-8").splitlines():
             event = json.loads(line)
+            if event.get("event") == "case_start":
+                execution_mode = event.get("mode")
             if event.get("event") == "validated_final" and isinstance(event.get("valid_terms"), list):
                 traced_terms = event["valid_terms"]
             if event.get("event") in {"tool_result", "precomputed_evidence"}:
@@ -246,10 +267,11 @@ def _deterministic_check(request: dict[str, str], evidence: dict[str, Any], row:
     if source_ids - available or malformed_refs:
         issues.append("evidence_refs_json contains unknown source IDs")
     if trace_file.is_file():
-        if not tool_sources:
+        if not tool_sources and execution_mode != "no-model":
             issues.append("agent trace contains no evidence retrieval tool results")
     return {
-        "evidence": not bool(source_ids - available or malformed_refs) and (not trace_file.is_file() or bool(tool_sources)),
+        "evidence": not bool(source_ids - available or malformed_refs) and
+                    (not trace_file.is_file() or bool(tool_sources) or execution_mode == "no-model"),
         "reasoning": not any(any(term in issue for term in ("metric", "outcome count", "spend metric", "unknown source", "projected", "test slot", "test budget")) for issue in issues),
         "decision": not any("exceeded" in issue or "reconcile" in issue or "ineligible" in issue or "secondary pass" in issue or "nonpositive" in issue or "fixed booking option" in issue or "projected" in issue or "test slot" in issue or "test budget" in issue for issue in issues),
         "issues": issues,
@@ -540,18 +562,29 @@ def _saved_judge_verdict(trace_dir: Path, case_id: str) -> dict[str, Any] | None
     if not path.is_file():
         return None
     saved = None
+    latest_genuine: tuple[str, dict[str, Any]] | None = None
     for line in path.read_text(encoding="utf-8").splitlines():
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        verdict = event.get("verdict") if event.get("event") == "judge_batch_link" else None
-        if (isinstance(verdict, dict) and verdict.get("status") == "judged"
+        if event.get("event") == "judge_verdict_stale":
+            saved = None
+            continue
+        event_type = event.get("event")
+        verdict = event.get("verdict") if event_type in {"judge_batch_link", "judge_verdict_restored"} else None
+        if (event_type == "judge_batch_link" and isinstance(verdict, dict) and verdict.get("status") == "judged"
                 and all(type(verdict.get(field)) is bool for field in ("evidence", "reasoning", "decision"))):
             issues = verdict.get("issues", [])
             saved = {"status": "judged", "evidence": verdict["evidence"],
                      "reasoning": verdict["reasoning"], "decision": verdict["decision"],
                      "issues": issues if isinstance(issues, list) else []}
+            latest_genuine = (str(event.get("batch_id", "")), saved)
+        elif event_type == "judge_verdict_restored" and latest_genuine:
+            digest = event.get("plan_sha256")
+            if (event.get("batch_id") == latest_genuine[0] and verdict == latest_genuine[1]
+                    and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
+                saved = latest_genuine[1]
     return saved
 
 
@@ -568,7 +601,8 @@ def evaluate_run(repo_root: str | Path, output_csv: str | Path, *, trace_dir: st
                  use_llm_judge: bool = False, provider: ModelProvider | None = None,
                  judge_cost_cap_usd: float | None = None, evaluation_dir: str | Path | None = None,
                  case_ids: list[str] | None = None,
-                 rejudge_case_ids: set[str] | None = None) -> dict[str, Any]:
+                 rejudge_case_ids: set[str] | None = None,
+                 reuse_saved_judges: bool = False) -> dict[str, Any]:
     root = Path(repo_root).resolve()
     traces = Path(trace_dir) if trace_dir else root / "code" / "traces"
     reports = Path(evaluation_dir) if evaluation_dir else root / "code" / "evaluation"
@@ -597,6 +631,10 @@ def evaluate_run(repo_root: str | Path, output_csv: str | Path, *, trace_dir: st
         deterministic = _deterministic_check(request, evidence, row, traces=traces) if evidence else {
             "evidence": False, "reasoning": False, "decision": False, "issues": ["case evidence unavailable"]}
         judge = {"status": "not_run"}
+        if reuse_saved_judges and not (use_llm_judge and provider):
+            saved = _saved_judge_verdict(traces, request["case_id"])
+            if saved is not None:
+                judge = saved
         if use_llm_judge and provider:
             force_rejudge = request["case_id"] in rejudge_ids
             saved = None if force_rejudge else _saved_judge_verdict(traces, request["case_id"])
@@ -684,21 +722,58 @@ def evaluate_run(repo_root: str | Path, output_csv: str | Path, *, trace_dir: st
     result = {"request_count": len(requests), "output_count": len(output), "missing_case_ids": missing,
               "extra_case_ids": extra, "duplicate_case_ids": duplicates, "verdicts": verdicts}
     no_model_cases = []
-    if traces.exists():
-        for request in requests:
-            trace_file = traces / trace_filename(request["case_id"])
-            if trace_file.is_file() and any('"mode":"no-model"' in line for line in trace_file.read_text(encoding="utf-8").splitlines()):
-                no_model_cases.append(request["case_id"])
+    model_output_cases = []
+    stale_verdict_cases = []
+    replayed_cases = []
+    for request in requests:
+        trace_file = traces / trace_filename(request["case_id"])
+        mode, valid_final = _latest_execution_status(trace_file)
+        if mode == "no-model":
+            no_model_cases.append(request["case_id"])
+        elif valid_final:
+            model_output_cases.append(request["case_id"])
+        if trace_file.is_file():
+            verdict_stale = False
+            for line in trace_file.read_text(encoding="utf-8").splitlines():
+                try:
+                    event_name = json.loads(line).get("event")
+                except json.JSONDecodeError:
+                    continue
+                if event_name == "judge_verdict_stale":
+                    verdict_stale = True
+                elif event_name in {"judge_verdict_restored", "judge_batch_link"}:
+                    verdict_stale = False
+            if verdict_stale:
+                stale_verdict_cases.append(request["case_id"])
+            if any(json.loads(line).get("event") == "model_output_replayed"
+                   for line in trace_file.read_text(encoding="utf-8").splitlines() if line.strip()):
+                replayed_cases.append(request["case_id"])
     result["no_model_cases"] = no_model_cases
+    llm_judged_cases = sum(item["llm_judge"].get("status") == "judged" for item in verdicts)
+    code_only_cases = [item["case_id"] for item in verdicts if item["llm_judge"].get("status") != "judged"]
+    valid_model_output_cases = sum(item["case_id"] in model_output_cases for item in verdicts)
+    result["llm_judged_cases"] = llm_judged_cases
+    result["code_only_cases"] = code_only_cases
+    result["valid_model_output_cases"] = valid_model_output_cases
+    result["stale_verdict_cases"] = stale_verdict_cases
+    result["replayed_cases"] = replayed_cases
     if reports:
         reports.mkdir(parents=True, exist_ok=True)
         lines = ["# FairShare whole-run evaluation", "", f"Requests: {len(requests)}", f"Output rows: {sum(item['case_id'] in output for item in requests)}",
-                 f"Missing: {len(missing)}; extra: {len(extra)}; duplicate: {len(duplicates)}", "",
+                 f"Missing: {len(missing)}; extra: {len(extra)}; duplicate: {len(duplicates)}",
+                 f"Valid model output cases: {valid_model_output_cases}; no-model cases: {len(no_model_cases)}",
+                 f"LLM judged cases: {llm_judged_cases}; code-only cases: {len(code_only_cases)}",
+                 f"Saved-response replays with stale prior verdicts: {len(stale_verdict_cases)} ({', '.join(stale_verdict_cases) if stale_verdict_cases else 'none'})", "",
                  "## Per-case verdicts", ""]
         for item in verdicts:
             checks = item["checks"]
             judge = item["llm_judge"]
-            lines.append(f"- `{item['case_id']}` — evidence {checks['evidence']}; reasoning {checks['reasoning']}; decision {checks['decision']}; LLM judge {judge.get('status', 'not_run')}.")
+            mode = "no-model fallback" if item["case_id"] in no_model_cases else "model response available"
+            if judge.get("status") == "judged":
+                evaluation_source = "LLM judge verdict"
+            else:
+                evaluation_source = "code-only deterministic verdict; LLM unjudged"
+            lines.append(f"- `{item['case_id']}` — execution {mode}; evidence {checks['evidence']}; reasoning {checks['reasoning']}; decision {checks['decision']}; LLM judge {judge.get('status', 'not_run')}; {evaluation_source}.")
             for issue in checks["issues"]:
                 lines.append(f"  - Deterministic: {str(issue).replace(chr(10), ' ')[:300]}")
             for issue in judge.get("issues", []):
@@ -726,7 +801,11 @@ def evaluate_run(repo_root: str | Path, output_csv: str | Path, *, trace_dir: st
                  f"Average tokens per request: {total_tokens / len(requests) if requests else 0:.2f}",
                  f"Estimated total cost (USD): {usage['estimated_cost_usd']:.6f}",
                  f"Estimated cost per request (USD): {usage['estimated_cost_usd'] / len(requests) if requests else 0:.6f}",
-                 f"No-model cases: {', '.join(no_model_cases) if no_model_cases else 'none observed'}", "",
+                 f"Valid model output cases: {valid_model_output_cases}",
+                 f"LLM judged cases: {llm_judged_cases}; code-only deterministic cases: {len(code_only_cases)}",
+                 f"Offline response replays: {len(replayed_cases)}; stale prior verdicts: {len(stale_verdict_cases)}",
+                 f"No-model cases ({len(no_model_cases)}): {', '.join(no_model_cases) if no_model_cases else 'none observed'}",
+                 f"Unjudged case IDs ({len(code_only_cases)}): {', '.join(code_only_cases) if code_only_cases else 'none'}", "",
                  "## Projection to 500 requests", "",
                  f"Measured agent calls/case: {per_agent_case:.2f}; projected agent requests including retries: {projected_agent_calls:.0f}",
                  f"Measured judge calls/judged case: {per_judge_case:.2f}; projected judge calls: {projected_judge_calls:.0f}",

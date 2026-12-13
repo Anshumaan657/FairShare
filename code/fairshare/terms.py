@@ -106,8 +106,18 @@ def validate_question_terms(
                 value = Decimal(str(term.get("value")))
                 if not value.is_finite() or value < 0:
                     raise InvalidOperation
-                if str(term.get("unit", "USD")).upper() != "USD":
-                    issues.append("money term must use USD")
+                unit = str(term.get("unit", "USD")).strip()
+                if unit.upper() != "USD":
+                    # Some model responses use the denominator (for example,
+                    # "qualifying_unit" or "block") in this field. Normalize
+                    # it to USD only when the exact cited text proves both the
+                    # dollar currency and this amount. Explicit other currencies
+                    # remain invalid even if a dollar sign appears elsewhere.
+                    currency_code = re.fullmatch(r"[A-Za-z]{3}", unit)
+                    has_usd_marker = bool(re.search(r"\$|\bUSD\b", str(source_text or ""), re.I))
+                    amount_is_cited = _number_is_cited(str(source_text or ""), value)
+                    if currency_code or not has_usd_marker or not amount_is_cited:
+                        issues.append("money term must use USD or cite a matching dollar-denominated amount")
                 normalized["value"] = str(value)
                 normalized["unit"] = "USD"
             except (InvalidOperation, TypeError, ValueError):

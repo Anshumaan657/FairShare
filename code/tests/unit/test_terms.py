@@ -1,3 +1,5 @@
+import json
+
 from fairshare.terms import validate_question_terms
 
 
@@ -19,6 +21,52 @@ def test_question_term_requires_exact_source_and_typed_value():
     assert rejected["valid"] == []
     assert "exact substring" in rejected["rejected"][0]["reason"]
     assert "USD" in rejected["rejected"][0]["reason"]
+
+
+def test_money_kind_normalizes_semantic_unit_only_from_matching_dollar_source():
+    source = "$25 per qualifying unit; reserve one $155 block."
+    result = validate_question_terms([
+        {"kind": "unit_value_usd", "value": 25, "unit": "qualifying_unit", "source_id": "case_1",
+         "source_text": "$25 per qualifying unit"},
+        {"kind": "block_price_usd", "value": 155, "unit": "block", "source_id": "case_1",
+         "source_text": "$155 block"},
+    ], sources={"case_1": source}, known_ad_ids=set(), known_scope_ids=set(),
+        as_of="2026-06-05", decision_deadline="2026-06-12")
+    assert [item["unit"] for item in result["valid"]] == ["USD", "USD"]
+    assert result["rejected"] == []
+
+
+def test_money_kind_does_not_override_explicit_foreign_currency_or_uncited_amount():
+    source = "$25 per qualifying unit."
+    result = validate_question_terms([
+        {"kind": "unit_value_usd", "value": 25, "unit": "EUR", "source_id": "case_1", "source_text": source},
+        {"kind": "block_price_usd", "value": 155, "unit": "block", "source_id": "case_1", "source_text": source},
+    ], sources={"case_1": source}, known_ad_ids=set(), known_scope_ids=set(),
+        as_of="2026-06-05", decision_deadline="2026-06-12")
+    assert result["valid"] == []
+    assert len(result["rejected"]) == 2
+
+
+def test_saved_response_replay_revalidates_dollar_term_without_calling_provider():
+    from types import SimpleNamespace
+    from fairshare.replay import replay_final_response
+
+    request = {"case_id": "case_1", "as_of": "2026-06-05", "decision_deadline": "2026-06-12",
+               "question": "Fund the product with $25 per qualifying unit signed contribution."}
+    evidence = {"request": request, "ad_limits": [], "scopes": [], "ads": [], "outcome_reports": [],
+                "secondary_reports": [], "ab_tests": [], "video_segments": []}
+    toolset = SimpleNamespace(case_id="case_1", request=request, evidence=evidence, ads={}, scopes={})
+    response = json.dumps({"terms": [{"kind": "unit_value_usd", "value": 25,
+                                      "unit": "qualifying_unit", "source_id": "case_1",
+                                      "source_text": "$25 per qualifying unit"}],
+                           "creative_recommendations": [], "comparisons": [],
+                           "rationale": "The signed contribution is $25 per qualifying unit.",
+                           "evidence_source_ids": ["case_1"]})
+    result = replay_final_response(toolset, response, provider_name="gemini-free", model="frozen-model",
+                                  turns=2, tool_calls=1, input_tokens=100, output_tokens=20)
+    assert result.valid_terms[0]["unit"] == "USD"
+    assert result.turns == 2
+    assert result.estimated_cost_usd == 0
 
 
 def test_terms_reject_unknown_ids_invalid_dates_and_untrusted_shapes():
