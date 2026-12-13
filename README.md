@@ -137,3 +137,21 @@ Compress-Archive -Path .\code\* -DestinationPath .\code.zip
 3. Review the files, then ask **“Upload my prepared files and ask me before final submission.”** Check the file list and any warnings before confirming. After final submission, complete the AI interview before its deadline.
 
 You can also upload directly on the challenge page. See [Step 3 · Submit your work](https://help.hackerrank.com/articles/3728112689-hackerrank-orchestrate?lang=en#step-3-submit-your-work) for both options.
+
+## Operational limitations
+
+- The deterministic `--no-model` path is a complete fallback for continuity and schema checks. Its plans are explicitly marked as no-model in a sidecar manifest and are not equivalent to reviewed agent recommendations or completed LLM-judge evaluation; do not present it as a fully evaluated submission.
+- Gemini output can vary between runs. Checkpoints are keyed to evidence, the frozen prompt, model identity, and decision version; resume with the same configuration to avoid repeating successful agent calls.
+- The free-tier quota is project-assigned and can change. FairShare counts retries against its local daily-attempt ceiling and stops when exhausted; a run may need a later reset window. The LLM judge is a separate request budget, even when it reviews five cases in one request.
+- Campaign constraints and performance evidence are synthetic and limited to the supplied snapshot. Positive unit remaining-capacity values are not converted into dollars unless the data supplies a defensible conversion; unsupported spend stays unallocated.
+
+Create a deterministic fallback separately from the scored output with:
+
+```bash
+python3 code/main.py --repo-root . --no-model --confirm-full-run \
+  --output code/.cache/deterministic-fallback/output.csv \
+  --trace-dir code/.cache/deterministic-fallback/traces \
+  --checkpoint-dir code/.cache/deterministic-fallback/checkpoints
+```
+
+The command makes no provider calls. Keep its `NO_MODEL_CASES.csv` sidecar with the fallback file; it records `model_used=false` for each request. This fallback does not satisfy the full-run requirement for 500 independent judge verdicts.
