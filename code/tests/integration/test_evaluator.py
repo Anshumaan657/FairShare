@@ -70,6 +70,27 @@ def test_judge_quota_exhaustion_leaves_later_cases_unjudged(tmp_path):
     assert len(provider.calls) == 0
 
 
+def test_offline_evaluation_reuses_real_verdict_and_labels_unjudged_case_code_only(tmp_path):
+    store = EvidenceStore(ROOT)
+    selected = ["case_36", "case_37"]
+    output = tmp_path / "output.csv"
+    _write_output(output, [create_plan(store.get_case_evidence(case_id), [], None) for case_id in selected])
+    traces = tmp_path / "traces"
+    TraceWriter(traces, "case_36").append(
+        "judge_batch_link", batch_id="judge-batch-0001", case_ids=selected,
+        verdict={"status": "judged", "evidence": True, "reasoning": True, "decision": True, "issues": []})
+    TraceWriter(traces, "case_37").append("case_start", case_id="case_37", mode="no-model")
+    result = evaluate_run(ROOT, output, trace_dir=traces, evaluation_dir=tmp_path / "evaluation",
+                          case_ids=selected, reuse_saved_judges=True)
+    assert result["llm_judged_cases"] == 1
+    assert result["code_only_cases"] == ["case_37"]
+    assert result["no_model_cases"] == ["case_37"]
+    report = (tmp_path / "evaluation" / "evaluation.md").read_text()
+    assert "LLM judged cases: 1; code-only cases: 1" in report
+    assert "execution no-model fallback" in report
+    assert "code-only deterministic verdict; LLM unjudged" in report
+
+
 def test_llm_judge_batches_five_cases_and_returns_independent_verdicts(tmp_path):
     store = EvidenceStore(ROOT)
     selected = [row["case_id"] for row in store.list_requests()[:10]]

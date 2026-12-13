@@ -22,6 +22,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path, help="CSV to evaluate; defaults to repo-root/output.csv")
     parser.add_argument("--score-samples", action="store_true", help="Compare against all 37 worked plans.")
     parser.add_argument("--llm-judge", action="store_true", help="Use one additional model call per scored request.")
+    parser.add_argument("--reuse-saved-judges", action="store_true", help="Reuse genuine judge verdicts from traces without making calls; report other cases as code-only.")
     parser.add_argument("--judge-case-cost-cap-usd", type=float, help="Per-request judge cost cap; requires configured pricing.")
     parser.add_argument("--trace-dir", type=Path, help="Trace directory for the run being evaluated.")
     parser.add_argument("--evaluation-dir", type=Path, help="Report directory; use a separate path for pilot results.")
@@ -55,7 +56,7 @@ def main() -> None:
     result = evaluate_run(root, output, use_llm_judge=args.llm_judge, provider=provider,
                           judge_cost_cap_usd=args.judge_case_cost_cap_usd, trace_dir=args.trace_dir,
                           evaluation_dir=args.evaluation_dir, case_ids=case_ids,
-                          rejudge_case_ids=rejudge_case_ids)
+                          rejudge_case_ids=rejudge_case_ids, reuse_saved_judges=args.reuse_saved_judges)
     print(json.dumps({key: value for key, value in result.items() if key != "verdicts"}, indent=2))
 
 

@@ -71,10 +71,29 @@ def test_multi_ad_objective_comparison_catches_claim_that_opposes_cost_ranking()
     assert _primary_metric_claim_conflicts(rationale, candidates, "cost_per_outcome", allocations)
 
 
+def test_positive_primary_claim_for_unfunded_option_in_funded_scope_is_inconsistent():
+    candidates = [
+        Candidate(ad_id="ad_41", scope_id="scope_1", spend_usd=100, qualifying_outcomes=108,
+                  secondary_value=7, secondary_operator="<=", secondary_limit=10),
+        Candidate(ad_id="ad_42", scope_id="scope_1", spend_usd=71, qualifying_outcomes=156,
+                  secondary_value=7, secondary_operator="<=", secondary_limit=10),
+    ]
+    allocations = [{"ad_variant_id": "ad_41", "scope": {"scope_id": "scope_1"}, "allocation_usd": 150}]
+    assert _primary_metric_claim_conflicts(
+        "Ad 42 supports more retained orders.", candidates, "max_confirmed_outcomes", allocations)
+
+
 def test_should_lead_recommendation_for_unfunded_ad_conflicts_with_allocation():
     candidates = [_rationale_candidate("ad_123", "scope_1"), _rationale_candidate("ad_124", "scope_1")]
     allocations = [{"ad_variant_id": "ad_123", "scope": {"scope_id": "scope_1"}, "allocation_usd": 50}]
     assert _explicit_allocation_claim_conflicts("Therefore, ad_124 should lead.", candidates, allocations)
+
+
+def test_selection_claim_conflicts_when_every_candidate_is_excluded_and_budget_is_unallocated():
+    rationale = "The secondary rate passes; Ad 71 is selected."
+    assert _explicit_allocation_claim_conflicts(rationale, [], [])
+    assert _primary_metric_claim_conflicts(rationale, [], "cost_per_outcome", [])
+    assert not _explicit_allocation_claim_conflicts("Ad 71 is not selected.", [], [])
 
 
 def test_limit_selector_applies_cutoff_and_reason_status_not_minimum():
@@ -123,6 +142,33 @@ def test_unpriced_remaining_capacity_is_flagged_without_zeroing_placement():
     assert result["allocations_json"] == [{"ad_variant_id": "ad_x", "scope": {"scope_id": "scope_x"}, "allocation_usd": 50.0}]
     assert any("no validated price conversion" in warning for warning in result["_warnings"])
     assert any("no validated price conversion" in ref["detail"] for ref in result["evidence_refs_json"])
+
+
+def test_create_plan_replaces_selection_claim_when_exclusions_leave_no_funded_candidates():
+    from types import SimpleNamespace
+
+    evidence = {
+        "request": {"case_id": "case_x", "campaign_id": "campaign_x", "question": "Fund if evidence passes.",
+                    "as_of": "2026-06-05", "decision_deadline": "2026-06-10", "budget_usd": "50",
+                    "objective": "cost_per_outcome", "success_event": "purchase", "outcome_value_usd": "",
+                    "incentive_cost_usd": "", "secondary_metric": "return_rate", "secondary_operator": "<=", "secondary_limit_pct": "8"},
+        "brief": None, "scopes": [{"scope_id": "scope_x", "eligible": 1, "max_spend_usd": 100}],
+        "deliveries": [{"delivery_id": "delivery_x", "scope_id": "scope_x", "ad_id": "ad_1", "delivery_date": "2026-06-01", "spend_usd": 10}],
+        "outcome_reports": [{"report_id": "out_x", "delivery_id": "delivery_x", "event": "purchase", "stage": "outcome", "count": 2, "reported_on": "2026-06-03", "settles_on": None, "measurement_definition": "one purchase"}],
+        "secondary_reports": [{"report_id": "secondary_x", "delivery_id": "delivery_x", "metric": "return_rate", "numerator": 1, "denominator": 50, "window_days": 1, "reported_on": "2026-06-03", "settles_on": None}],
+        "ad_limits": [], "ads": [{"ad_id": "ad_1"}], "ab_tests": [], "video_segments": [],
+    }
+    term = {"kind": "eligibility_restriction", "value": "excluded", "effect": "exclude",
+            "source_id": "case_x", "source_text": "Do not fund ad_1 in scope_x.",
+            "ad_id": "ad_1", "scope_id": "scope_x"}
+    agent = SimpleNamespace(rationale="Ad_1 is selected.", rejected_terms=(), rejected_creative=(),
+                             rejected_comparisons=(), evidence_source_ids=(), creative_recommendations=(), comparisons=())
+    result = create_plan(evidence, [term], agent)
+    assert result["allocations_json"] == []
+    assert result["unallocated_budget_usd"] == "50.00"
+    assert "selected" not in result["rationale"].lower()
+    assert "$50.00 unallocated" in result["rationale"]
+    assert any(item.get("kind") == "rationale_consistency" for item in result["comparisons_json"])
 
 
 def test_explicit_reason_unit_price_converts_remaining_capacity_to_a_dollar_ceiling():

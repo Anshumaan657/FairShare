@@ -34,12 +34,12 @@ def _normalize_ad_id(value: str) -> str:
 def _explicit_allocation_claim_conflicts(rationale: str, candidates: list[Candidate],
                                         allocations: list[dict[str, Any]] | None) -> bool:
     """Catch direct or comparative recommendations that name an unfunded placement."""
-    if not rationale or not candidates or not allocations:
+    if not rationale:
         return False
     known_pairs = {(candidate.ad_id, candidate.scope_id) for candidate in candidates}
     funded_pairs = {
         (str(row.get("ad_variant_id")), str((row.get("scope") or {}).get("scope_id")))
-        for row in allocations if Decimal(str(row.get("allocation_usd", 0))) > 0
+        for row in (allocations or []) if Decimal(str(row.get("allocation_usd", 0))) > 0
     }
     ad_pattern = re.compile(r"\b(ad[_ -]?\d+)\b", re.I)
     scope_pattern = re.compile(r"\b(scope_\d+)\b", re.I)
@@ -51,6 +51,29 @@ def _explicit_allocation_claim_conflicts(rationale: str, candidates: list[Candid
         r"\b(features?|matches?|uses the required|requires? the .{0,20}creative|"
         r"approved .{0,20}creative|fits? the .{0,20}placement)\b", re.I)
     negation = re.compile(r"\b(?:not|never|no|avoid|exclude|reject|without|don't|doesn't)\b", re.I)
+
+    if not allocations:
+        # A direct funding/selection claim contradicts an all-unallocated plan,
+        # even when every placement was excluded and there are no candidates.
+        for sentence in re.split(r"(?<=[.!?])\s+", rationale):
+            ads = list(ad_pattern.finditer(sentence))
+            if not ads:
+                continue
+            if any(negation.search(sentence[max(0, ad.start() - 50):ad.start()]) for ad in ads):
+                continue
+            actions = list(action_pattern.finditer(sentence))
+            if any(any(action.end() <= ad.start() for ad in ads)
+                   and not negation.search(sentence[max(0, action.start() - 35):action.start()])
+                   for action in actions):
+                return True
+            if re.search(r"\b(?:should|must|would|ought to)\s+(?:lead|win|be funded|be selected|receive spend)\b|"
+                         r"\b(?:is|was|will be|has been)\s+(?:selected|funded|chosen|allocated|preferred)\b|"
+                         r"\b(?:is|was|will be)\s+recommended for funding\b", sentence, re.I):
+                if not negation.search(sentence):
+                    return True
+        return False
+    if not candidates:
+        return False
 
     def scoped_pair(ad_value: str, sentence: str, ad_start: int) -> tuple[str, str] | None:
         ad_id = _normalize_ad_id(ad_value)
@@ -125,7 +148,7 @@ def _primary_metric_claim_conflicts(rationale: str, candidates: list[Candidate],
                    if high_is_good else re.compile(r"\b(higher|more|worse|worst|highest|most)\b", re.I))
     if objective == "net_value":
         favorable = re.compile(r"\b(stronger|higher|greater|better|more|best|highest|most|led|leads|outperform(?:s|ed|ing)?)\b", re.I)
-    else:
+    elif objective == "cost_per_outcome":
         favorable = re.compile(r"\b(lower|less|better|best|lowest|least|led|leads|outperform(?:s|ed|ing)?)\b", re.I)
     metric = objective_terms.get(objective)
     if not metric:
@@ -183,6 +206,21 @@ def _primary_metric_claim_conflicts(rationale: str, candidates: list[Candidate],
             ad_id = _normalize_ad_id(mention.group(1))
             positive_claim = bool(favorable.search(sentence))
             negative_claim = bool(unfavorable.search(sentence))
+            funded_pairs = {
+                (str(row.get("ad_variant_id", "")).lower(), str((row.get("scope") or {}).get("scope_id", "")))
+                for row in (allocations or []) if Decimal(str(row.get("allocation_usd", 0))) > 0
+            }
+            if positive_claim and not negative_claim and funded_pairs:
+                candidate_scopes = {row.scope_id for row in candidates if row.ad_id.lower() == ad_id}
+                if any((ad_id, scope_id) not in funded_pairs
+                       and any(funded_scope == scope_id and funded_ad != ad_id
+                               for funded_ad, funded_scope in funded_pairs)
+                       for scope_id in candidate_scopes):
+                    # Even when the praised ad is objectively best, endorsing it
+                    # without funding it conflicts with a plan that funds another
+                    # option in the same scope. Comparisons may be shown in the
+                    # comparison field instead of leaving a mismatched rationale.
+                    return True
             if positive_claim != negative_claim and conflicts_with_rank(ad_id, mention, favorable_claim=positive_claim):
                 return True
             continue
