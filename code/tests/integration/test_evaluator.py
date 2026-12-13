@@ -96,3 +96,36 @@ def test_llm_judge_batches_five_cases_and_returns_independent_verdicts(tmp_path)
     assert usage["judge_calls"] == 2
     report = (tmp_path / "evaluation" / "usage_report.md").read_text()
     assert "Judge batch requests: 2; submitted case verdicts: 10; maximum batch size: 5" in report
+
+
+def test_judge_resume_reuses_successful_verdicts_and_continues_batch_ids(tmp_path):
+    store = EvidenceStore(ROOT)
+    selected = ["case_36", "case_37"]
+    output = tmp_path / "output.csv"
+    _write_output(output, [create_plan(store.get_case_evidence(case_id), [], None) for case_id in selected])
+    traces = tmp_path / "traces"
+    def reply(case_id):
+        payload = {"verdicts": [{"case_id": case_id, "evidence": True, "reasoning": True,
+                                 "decision": True, "issues": []}]}
+        return ModelReply(text=json.dumps(payload), input_tokens=12, output_tokens=8,
+                          model="test-model", provider="mock")
+
+    first = ScriptedProvider([reply("case_36")])
+    first_result = evaluate_run(ROOT, output, trace_dir=traces, use_llm_judge=True, provider=first,
+                                judge_cost_cap_usd=0, evaluation_dir=tmp_path / "eval-1", case_ids=["case_36"])
+    assert first_result["verdicts"][0]["llm_judge"]["status"] == "judged"
+    assert len(first.calls) == 1
+
+    second = ScriptedProvider([reply("case_37")])
+    second_result = evaluate_run(ROOT, output, trace_dir=traces, use_llm_judge=True, provider=second,
+                                 judge_cost_cap_usd=0, evaluation_dir=tmp_path / "eval-2", case_ids=["case_37"])
+    assert second_result["verdicts"][0]["llm_judge"]["status"] == "judged"
+    assert len(second.calls) == 1
+    assert (traces / "judge-batch-0001.jsonl").is_file()
+    assert (traces / "judge-batch-0002.jsonl").is_file()
+
+    resumed = ScriptedProvider([])
+    resumed_result = evaluate_run(ROOT, output, trace_dir=traces, use_llm_judge=True, provider=resumed,
+                                  judge_cost_cap_usd=0, evaluation_dir=tmp_path / "eval-resume", case_ids=selected)
+    assert [item["llm_judge"]["status"] for item in resumed_result["verdicts"]] == ["judged", "judged"]
+    assert resumed.calls == []

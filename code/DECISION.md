@@ -265,3 +265,11 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** Validate ad-specific positive/negative primary-metric claims and named selected/funded claims against the planner's eligible ranking and actual allocations. Rebuild a conflicted explanation from computed values; preserve the audit event and keep raw contradictory text only in the ignored trace.
 - **Alternatives rejected and why:** A second judge call is not a reliable safety boundary; the existing judge missed this same inconsistency. Adding ad IDs to case-specific code would not generalize to other campaigns.
 - **Consequences:** The guard covers explicit sign, comparative, and funded/selected assertions with known ad IDs; ambiguous prose remains subject to the independent LLM judge and evaluator checks.
+
+## 2026-12-13T07:24:00+05:30 — Resume judge batches from saved per-case verdicts
+
+- **Status:** Accepted
+- **Context:** The approved 500-case execution must run in multiple quota windows. The evaluator currently starts judge batches again from batch 0001 on every invocation and judges every requested case, which would overwrite earlier batch traces and repeat successful judge calls when the full report is resumed after the 25-case checkpoint or daily quota reset.
+- **Decision:** Before the first full-run model call, load only structurally valid `status=judged` verdicts from the existing per-case `judge_batch_link` trace event. Skip those cases in later judge batches, retry errors and unjudged cases, and continue batch numbering after the highest existing `judge-batch-NNNN.jsonl`. Keep deterministic checks/report generation for every requested case on each evaluation pass. Add mocked integration tests for saved-verdict reuse and monotonically increasing batch IDs.
+- **Alternatives rejected and why:** Rerunning all judges would repeat successful paid/quota attempts; keeping only the first-25 report would leave the full run unevaluated; reusing only batch files without per-case links would make verdict recovery ambiguous. Editing or inventing verdicts is prohibited.
+- **Consequences:** Evaluation can resume over multiple calls and quota days without repeating a successful verdict or overwriting its source batch trace. Existing errors remain eligible for retry; provider-level retry counts remain part of the shared usage trace.

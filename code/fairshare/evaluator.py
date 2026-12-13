@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -397,6 +398,36 @@ def _judge_batch(provider: ModelProvider, entries: list[dict[str, Any]], *, trac
         return {case_id: {"status": "error", "reason": type(exc).__name__} for case_id in ids}, False
 
 
+def _saved_judge_verdict(trace_dir: Path, case_id: str) -> dict[str, Any] | None:
+    """Return the latest complete, independently typed verdict already traced for a case."""
+    path = trace_dir / trace_filename(case_id)
+    if not path.is_file():
+        return None
+    saved = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        verdict = event.get("verdict") if event.get("event") == "judge_batch_link" else None
+        if (isinstance(verdict, dict) and verdict.get("status") == "judged"
+                and all(type(verdict.get(field)) is bool for field in ("evidence", "reasoning", "decision"))):
+            issues = verdict.get("issues", [])
+            saved = {"status": "judged", "evidence": verdict["evidence"],
+                     "reasoning": verdict["reasoning"], "decision": verdict["decision"],
+                     "issues": issues if isinstance(issues, list) else []}
+    return saved
+
+
+def _next_judge_batch_index(trace_dir: Path) -> int:
+    indexes = []
+    for path in trace_dir.glob("judge-batch-*.jsonl"):
+        match = re.fullmatch(r"judge-batch-(\d+)\.jsonl", path.name)
+        if match:
+            indexes.append(int(match.group(1)))
+    return max(indexes, default=0) + 1
+
+
 def evaluate_run(repo_root: str | Path, output_csv: str | Path, *, trace_dir: str | Path | None = None,
                  use_llm_judge: bool = False, provider: ModelProvider | None = None,
                  judge_cost_cap_usd: float | None = None, evaluation_dir: str | Path | None = None,
@@ -424,7 +455,10 @@ def evaluate_run(repo_root: str | Path, output_csv: str | Path, *, trace_dir: st
             "evidence": False, "reasoning": False, "decision": False, "issues": ["case evidence unavailable"]}
         judge = {"status": "not_run"}
         if use_llm_judge and provider:
-            if row is None or evidence is None:
+            saved = _saved_judge_verdict(traces, request["case_id"])
+            if saved is not None:
+                judge = saved
+            elif row is None or evidence is None:
                 judge = {"status": "not_run", "reason": "missing output or case evidence"}
             else:
                 prepared.append({"request": request, "evidence": evidence, "row": row, "deterministic": deterministic})
@@ -433,7 +467,9 @@ def evaluate_run(repo_root: str | Path, output_csv: str | Path, *, trace_dir: st
         verdict_by_id: dict[str, dict[str, Any]] = {}
         quota_stopped = False
         batches = [prepared[index:index + 5] for index in range(0, len(prepared), 5)]
-        for batch_index, batch in enumerate(batches, 1):
+        first_batch_index = _next_judge_batch_index(traces)
+        for batch_offset, batch in enumerate(batches):
+            batch_index = first_batch_index + batch_offset
             if quota_stopped:
                 batch_verdicts = {entry["request"]["case_id"]: {"status": "not_run_due_to_quota", "reason": "an earlier judge batch exhausted the daily quota"} for entry in batch}
             else:
