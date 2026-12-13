@@ -12,7 +12,7 @@ Requires Python 3.10+, `certifi` for verified TLS trust roots, and `pytest` for 
 python3 -m pip install -r code/requirements.txt
 python3 -m pytest -c code/pytest.ini code/tests/unit code/tests/integration -q
 python3 code/main.py --samples --no-model --output code/.cache/sample-baseline.csv
-python3 code/evaluation/main.py --score-samples --output code/.cache/sample-baseline.csv
+python3 code/evaluation/main.py --score-samples --sample-source no-model-baseline --output code/.cache/sample-baseline.csv
 ```
 
 FairShare uses Google's OpenAI-compatible endpoint and verified free-tier `gemini-3.5-flash-lite`. The model page lists image/video/audio/PDF inputs, function calling, and free-of-charge free-tier input/output. The key's `/models` response included this model. Google assigns RPM/TPM/RPD by project; configure exact values from AI Studio in `FAIRSHARE_RPM`, `FAIRSHARE_TPM`, and `FAIRSHARE_RPD`, or leave blank (no quota is guessed). Local limits persist under `.cache/`, and transient 429s use bounded retries. Keep billing disabled and both token cost values at `0`.

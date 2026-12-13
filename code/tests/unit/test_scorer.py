@@ -43,8 +43,9 @@ def test_scorer_reports_missing_samples_without_case_specific_logic(tmp_path):
     assert result["failed"] == 1
     assert result["verdicts"][1]["differences"] == ["missing output row"]
     report_path = tmp_path / "mismatches.md"
-    write_mismatch_report(result, report_path)
+    write_mismatch_report(result, report_path, source_label="no-model-baseline")
     assert "sample-b" in report_path.read_text()
+    assert "Plan source: no-model-baseline" in report_path.read_text()
 
 
 def test_published_sample_is_parseable_and_compares_to_itself():

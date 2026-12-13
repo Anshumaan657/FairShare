@@ -352,3 +352,11 @@ This log is append-only. Add a dated entry before making the associated architec
 - **Decision:** Promote the tested controller to `code/resume_full_run.py`, resolve the repository path from the script location, and run it only from its main entry point. Keep its frozen manifest check, no-duplicate checkpoint resume, up-to-five judge batches, term-first ordering, 25-new-case progress event, and existing quota/retry/failure boundaries.
 - **Alternatives rejected and why:** Keeping the execution controller only in `.cache` makes the submitted package incomplete. Import-time execution can start provider calls unexpectedly. A separate one-off command sequence does not preserve batch recovery or stop checks.
 - **Consequences:** `python3 code/resume_full_run.py` is the documented command after quota reset. The first-25 progress event is emitted after its batch judge completes; the loop then continues automatically unless a stop rule fires.
+
+## 2026-12-13T11:58:52+05:30 — Label sample-score provenance
+
+- **Status:** Accepted
+- **Context:** A 37/37 sample comparison can be produced from either an actual model run or a deterministic no-model baseline. The score alone must not imply that the model ran or was judged.
+- **Decision:** Add an explicit `--sample-source` choice to the sample scorer and write that label in the mismatch report. Use `no-model-baseline` for the checked baseline and `model-run` only when the scored sample CSV actually came from model execution.
+- **Alternatives rejected and why:** Leaving provenance out makes a deterministic baseline look like a model-quality result. Inferring it from the output CSV alone is unreliable because the schema does not encode execution mode.
+- **Consequences:** The current 37/37 report explicitly identifies the deterministic no-model baseline; full scored-run provenance remains in per-case traces and usage/evaluation reports.

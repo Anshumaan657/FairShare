@@ -128,8 +128,12 @@ def score_samples(actual_csv: str | Path, sample_csv: str | Path) -> dict[str, A
     }
 
 
-def write_mismatch_report(result: dict[str, Any], path: str | Path) -> None:
-    lines = ["# Sample mismatch report", "", f"Passed: {result['passed']}/{result['sample_count']}", ""]
+def write_mismatch_report(result: dict[str, Any], path: str | Path, *, source_label: str | None = None) -> None:
+    lines = ["# Sample mismatch report", "", f"Passed: {result['passed']}/{result['sample_count']}"]
+    if source_label:
+        safe_label = str(source_label).replace("\r", " ").replace("\n", " ")
+        lines.append(f"Plan source: {safe_label}")
+    lines.append("")
     failures = [item for item in result["verdicts"] if not item["passed"]]
     if not failures:
         lines.append("All sample plans match the reference on funded options, amounts, leftover budget, and key metrics.")

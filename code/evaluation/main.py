@@ -21,6 +21,8 @@ def main() -> None:
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--output", type=Path, help="CSV to evaluate; defaults to repo-root/output.csv")
     parser.add_argument("--score-samples", action="store_true", help="Compare against all 37 worked plans.")
+    parser.add_argument("--sample-source", choices=("model-run", "no-model-baseline", "not-recorded"),
+                        default="not-recorded", help="Record how the sample plans were produced.")
     parser.add_argument("--llm-judge", action="store_true", help="Use one additional model call per scored request.")
     parser.add_argument("--reuse-saved-judges", action="store_true", help="Reuse genuine judge verdicts from traces without making calls; report other cases as code-only.")
     parser.add_argument("--judge-case-cost-cap-usd", type=float, help="Per-request judge cost cap; requires configured pricing.")
@@ -42,7 +44,8 @@ def main() -> None:
     output = args.output or root / "output.csv"
     if args.score_samples:
         result = score_samples(output, root / "dataset" / "sample_output.csv")
-        write_mismatch_report(result, root / "code" / "evaluation" / "sample_mismatches.md")
+        write_mismatch_report(result, root / "code" / "evaluation" / "sample_mismatches.md",
+                              source_label=args.sample_source)
         print(json.dumps({key: value for key, value in result.items() if key != "verdicts"}, indent=2))
         if not args.llm_judge:
             return
