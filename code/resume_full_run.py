@@ -34,6 +34,9 @@ def run_full() -> None:
     assert_manifest(ROOT / 'code/.cache/fairshare-freeze.json', identity)
     store = EvidenceStore(ROOT)
     requests = store.list_requests()
+    initial_usage = usage_from_trace(TRACE)
+    initial_agent_attempts = initial_usage['agent_attempts']
+    initial_judge_attempts = initial_usage['judge_calls']
     fallback_term_cases = unresolved_fallback_term_cases(
         requests, ROOT / 'code/.cache/fallback-current/traces')
     requests.sort(key=lambda row: resume_priority(row, TRACE, fallback_term_cases))
@@ -42,6 +45,7 @@ def run_full() -> None:
     stop_reason = 'all_cases_processed'
     processed_now = 0
     cached_now = 0
+    new_case_ids = []
 
 
     def daily_attempts():
@@ -148,6 +152,7 @@ def run_full() -> None:
             cached_now += 1
         else:
             processed_now += 1
+            new_case_ids.append(case_id)
         rate, usage = retry_rate()
         print(json.dumps({'event': 'case_checkpointed', 'case_id': case_id,
                           'attempts_today': daily_attempts(), 'total_retries': usage['total_retries'],
@@ -165,13 +170,15 @@ def run_full() -> None:
                 break
         if processed_now == 25:
             print(json.dumps({'event': 'first_25_progress_report', 'new_cases': processed_now,
+                              'new_case_ids': new_case_ids,
                               'cached_cases': cached_now, 'attempts_today': daily_attempts(),
                               'valid_model_output_cases': sum(
                                   1 for path in TRACE.glob('case_*.jsonl')
                                   if any(json.loads(line).get('event') == 'validated_final'
                                          for line in path.read_text(encoding='utf-8').splitlines())),
-                              'agent_attempts': usage['agent_attempts'],
-                              'judge_attempts': usage['judge_calls'], 'retry_rate': rate}, ensure_ascii=False), flush=True)
+                              'agent_attempts_this_window': usage['agent_attempts'] - initial_agent_attempts,
+                              'judge_attempts_this_window': usage['judge_calls'] - initial_judge_attempts,
+                              'retry_rate': rate}, ensure_ascii=False), flush=True)
         if daily_attempts() >= RPD_LIMIT - CASE_RESERVE:
             stop_reason = 'safe_quota_boundary'
             break
